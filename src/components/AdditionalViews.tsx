@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { ModalPortal } from './ModalPortal';
+import { AuditTrailSection, FormSectionDef, SectionedModalForm } from './SectionedModalForm';
 import {
   AlertCircle,
   Building2,
@@ -637,6 +637,8 @@ export const AuditUniverseView: React.FC<{
   const [categoryFilter, setCategoryFilter] = useState('All categories');
   const [riskFilter, setRiskFilter] = useState('All risk levels');
   const [showAddModal, setShowAddModal] = useState(false);
+  const [addModalStep, setAddModalStep] = useState(0);
+  const [editModalStep, setEditModalStep] = useState(0);
   const [universeFormError, setUniverseFormError] = useState<string | null>(null);
 
   React.useEffect(() => {
@@ -748,6 +750,7 @@ export const AuditUniverseView: React.FC<{
 
   const handleOpenAddModal = () => {
     setUniverseFormError(null);
+    setAddModalStep(0);
     const initialScore = newLikelihood * newImpact;
     setNewRiskScore(initialScore);
     setScoreOverridden(false);
@@ -761,6 +764,7 @@ export const AuditUniverseView: React.FC<{
 
   const handleOpenEditModal = (rec: UniverseRecord) => {
     setUniverseFormError(null);
+    setEditModalStep(0);
     setEditingRecord(rec);
     setEditName(rec.name);
     setEditSubtitle(rec.subtitle);
@@ -803,32 +807,57 @@ export const AuditUniverseView: React.FC<{
     return matchesSearch && matchesType && matchesCat && matchesRisk;
   });
 
-  const handleAddEntity = (e: React.FormEvent) => {
-    e.preventDefault();
+  const validateAddEntityStep = (step: number): boolean => {
     const activeScale = auditDivisionRiskScales.find((s) => s.id === newAuditDivisionId);
     const maxAllowedScore = Math.max(25, getScaleMaxScore(activeScale));
     const minAllowedScore = Math.min(1, getScaleMinScore(activeScale));
-    if (
-      !newName.trim() ||
-      !newSubtitle.trim() ||
-      !newType.trim() ||
-      !newOwner.trim() ||
-      !newAuditDivisionId ||
-      !newLastAudit ||
-      !Number.isInteger(newLikelihood) ||
-      newLikelihood < 1 ||
-      newLikelihood > 5 ||
-      !Number.isInteger(newImpact) ||
-      newImpact < 1 ||
-      newImpact > 5 ||
-      !Number.isFinite(newRiskScore) ||
-      newRiskScore < minAllowedScore ||
-      newRiskScore > maxAllowedScore ||
-      !Number.isInteger(newCycleMonths) ||
-      newCycleMonths < 1 ||
-      newCycleMonths > 60
-    ) {
-      setUniverseFormError('Complete all required entity fields and use valid risk scores and audit cycle (1–60 months) before saving.');
+    if (step === 0) {
+      if (!newName.trim() || !newSubtitle.trim() || !newType.trim() || !newOwner.trim() || !newAuditDivisionId) {
+        setUniverseFormError('Complete Entity Name, Division/Category, Audit Division, Entity Type, and Process Owner before continuing.');
+        return false;
+      }
+    } else if (step === 1) {
+      if (
+        !Number.isInteger(newLikelihood) ||
+        newLikelihood < 1 ||
+        newLikelihood > 5 ||
+        !Number.isInteger(newImpact) ||
+        newImpact < 1 ||
+        newImpact > 5 ||
+        !Number.isFinite(newRiskScore) ||
+        newRiskScore < minAllowedScore ||
+        newRiskScore > maxAllowedScore
+      ) {
+        setUniverseFormError(`Enter valid Likelihood (1–5), Impact (1–5), and Risk Score (${minAllowedScore}–${maxAllowedScore}).`);
+        return false;
+      }
+    } else if (step === 2) {
+      if (
+        !newLastAudit ||
+        !Number.isInteger(newCycleMonths) ||
+        newCycleMonths < 1 ||
+        newCycleMonths > 60
+      ) {
+        setUniverseFormError('Provide a valid Last Audit Date and Audit Cycle (1–60 months) before continuing.');
+        return false;
+      }
+    }
+    setUniverseFormError(null);
+    return true;
+  };
+
+  const handleAddEntity = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!validateAddEntityStep(0)) {
+      setAddModalStep(0);
+      return;
+    }
+    if (!validateAddEntityStep(1)) {
+      setAddModalStep(1);
+      return;
+    }
+    if (!validateAddEntityStep(2)) {
+      setAddModalStep(2);
       return;
     }
     setUniverseFormError(null);
@@ -908,31 +937,53 @@ export const AuditUniverseView: React.FC<{
     setShowAddModal(false);
   };
 
-  const handleSaveEditEntity = (e: React.FormEvent) => {
-    e.preventDefault();
+  const validateEditEntityStep = (step: number): boolean => {
     const activeScale = auditDivisionRiskScales.find((s) => s.id === editAuditDivisionId);
     const maxAllowedScore = Math.max(25, getScaleMaxScore(activeScale));
     const minAllowedScore = Math.min(1, getScaleMinScore(activeScale));
-    if (
-      !editingRecord ||
-      !editName.trim() ||
-      !editSubtitle.trim() ||
-      !editType.trim() ||
-      !editOwner.trim() ||
-      !Number.isInteger(editLikelihood) ||
-      editLikelihood < 1 ||
-      editLikelihood > 5 ||
-      !Number.isInteger(editImpact) ||
-      editImpact < 1 ||
-      editImpact > 5 ||
-      !Number.isFinite(editRiskScore) ||
-      editRiskScore < minAllowedScore ||
-      editRiskScore > maxAllowedScore ||
-      !Number.isInteger(editCycleMonths) ||
-      editCycleMonths < 1 ||
-      editCycleMonths > 60
-    ) {
-      setUniverseFormError('Complete all required entity fields and use valid risk scores and audit cycle (1–60 months) before saving.');
+    if (step === 0) {
+      if (!editName.trim() || !editSubtitle.trim() || !editType.trim() || !editOwner.trim()) {
+        setUniverseFormError('Complete Entity Name, Division/Category, Entity Type, and Process Owner before continuing.');
+        return false;
+      }
+    } else if (step === 1) {
+      if (
+        !Number.isInteger(editLikelihood) ||
+        editLikelihood < 1 ||
+        editLikelihood > 5 ||
+        !Number.isInteger(editImpact) ||
+        editImpact < 1 ||
+        editImpact > 5 ||
+        !Number.isFinite(editRiskScore) ||
+        editRiskScore < minAllowedScore ||
+        editRiskScore > maxAllowedScore
+      ) {
+        setUniverseFormError(`Enter valid Likelihood (1–5), Impact (1–5), and Risk Score (${minAllowedScore}–${maxAllowedScore}).`);
+        return false;
+      }
+    } else if (step === 2) {
+      if (!Number.isInteger(editCycleMonths) || editCycleMonths < 1 || editCycleMonths > 60) {
+        setUniverseFormError('Audit Cycle must be between 1 and 60 months.');
+        return false;
+      }
+    }
+    setUniverseFormError(null);
+    return true;
+  };
+
+  const handleSaveEditEntity = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingRecord) return;
+    if (!validateEditEntityStep(0)) {
+      setEditModalStep(0);
+      return;
+    }
+    if (!validateEditEntityStep(1)) {
+      setEditModalStep(1);
+      return;
+    }
+    if (!validateEditEntityStep(2)) {
+      setEditModalStep(2);
       return;
     }
     setUniverseFormError(null);
@@ -1287,749 +1338,836 @@ export const AuditUniverseView: React.FC<{
       </div>
 
       {/* Modal: Add Entity */}
-      {showAddModal && (
-        <ModalPortal>
-        <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 z-[70]">
-          <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-lg w-full p-5 text-xs max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-200/60 dark:border-purple-300/10">
-              <h3 className="text-base font-bold text-slate-900 dark:text-purple-50">
-                Add Auditable Entity to Universe
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowAddModal(false)}
-                className="text-slate-400 dark:text-purple-300/55 hover:text-slate-600 dark:hover:text-white font-bold cursor-pointer"
-              >
-                ✕
-              </button>
-            </div>
-            <form onSubmit={handleAddEntity} className="mt-4 space-y-3.5">
-              {universeFormError && <p role="alert" className="text-xs text-rose-700 dark:text-rose-300">{universeFormError}</p>}
-              <div>
-                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                  Entity Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  placeholder="e.g. Davao Regional Lending Hub"
-                  className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 placeholder:text-slate-400 dark:placeholder:text-purple-300/45 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
-                />
-              </div>
+      {showAddModal && (() => {
+        const addSections: FormSectionDef[] = [
+          {
+            id: 'details',
+            label: 'Entity Details',
+            description: 'Define the auditable entity name, classification, audit division, and process owner.',
+          },
+          {
+            id: 'risk',
+            label: 'Risk Assessment',
+            description: 'Score likelihood and impact, confirm or override the risk score, and document rationale.',
+          },
+          {
+            id: 'dates',
+            label: 'Dates & Cycle',
+            description: 'Set the last audit date, review cycle in months, and next scheduled due date.',
+          },
+          {
+            id: 'trail',
+            label: 'Record & Trail',
+            description: 'Review the entity summary and audit trail metadata before adding to the universe.',
+          },
+        ];
+        const computedAddLevel = calculateRiskLevel(newRiskScore, newAuditDivisionId);
+        const addDivisionName = auditDivisionRiskScales.find((s) => s.id === newAuditDivisionId)?.name || 'Unassigned';
+        const previewNextDueIso = newNextDue || computeNextDueIso(newLastAudit, newCycleMonths);
+        const currentActor = getCurrentAccountEmail();
 
-              <div>
-                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                  Division / Category
-                </label>
-                <select
-                  required
-                  value={newSubtitle}
-                  onChange={(e) => setNewSubtitle(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
-                >
-                  {dynamicCategories.map((cat) => (
-                    <option key={cat} value={cat}>{cat}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                  Audit Division
-                </label>
-                <select
-                  required
-                  value={newAuditDivisionId}
-                  onChange={(e) => {
-                    const divId = e.target.value;
-                    setNewAuditDivisionId(divId);
-                    syncAddScheduleDefaults(newRiskScore, divId, newLastAudit);
-                  }}
-                  className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
-                >
-                  <option value="">Select audit division</option>
-                  {auditDivisionRiskScales.map((scale) => (
-                    <option key={scale.id} value={scale.id}>{scale.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
+        return (
+          <SectionedModalForm
+            title="Add Auditable Entity to Universe"
+            subtitle="Register a new process, branch, or system into the risk-based audit universe."
+            sections={addSections}
+            currentStep={addModalStep}
+            onStepChange={(next) => {
+              if (next > addModalStep && !validateAddEntityStep(addModalStep)) return;
+              setUniverseFormError(null);
+              setAddModalStep(next);
+            }}
+            onBeforeNext={(step) => validateAddEntityStep(step)}
+            onClose={() => {
+              setUniverseFormError(null);
+              setShowAddModal(false);
+            }}
+            onSubmit={handleAddEntity}
+            submitLabel="Save entity"
+            error={universeFormError}
+          >
+            {addModalStep === 0 && (
+              <div className="space-y-3.5">
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Entity Type
-                  </label>
-                  <select
-                    required
-                    value={newType}
-                    onChange={(e) =>
-                      setNewType(e.target.value as UniverseRecord['type'])
-                    }
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
-                  >
-                    {dynamicEntityTypes.map((et) => (
-                      <option key={et} value={et}>{et}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Process Owner
-                  </label>
-                  <select
-                    required
-                    value={newOwner}
-                    onChange={(e) => setNewOwner(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
-                  >
-                    {dynamicOwners.map((owner, idx) => (
-                      <option key={owner.id || `${owner.head}-${owner.unit}-${idx}`} value={`${owner.head} (${owner.unit})`}>
-                        {owner.head} — {owner.unit}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {/* Likelihood & Impact */}
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Likelihood (1–5)
+                    Entity Name *
                   </label>
                   <input
-                    type="number"
+                    type="text"
                     required
-                    min={1}
-                    max={5}
-                    value={newLikelihood}
-                    onChange={(e) => {
-                      const l = Number(e.target.value);
-                      setNewLikelihood(l);
-                      if (!scoreOverridden) {
-                        const nextScore = l * newImpact;
-                        setNewRiskScore(nextScore);
-                        syncAddScheduleDefaults(nextScore, newAuditDivisionId, newLastAudit);
-                      }
-                    }}
-                    className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder="e.g. Davao Regional Lending Hub"
+                    className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 placeholder:text-slate-400 dark:placeholder:text-purple-300/45 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
                   />
                 </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Division / Category *
+                    </label>
+                    <select
+                      required
+                      value={newSubtitle}
+                      onChange={(e) => setNewSubtitle(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                    >
+                      {dynamicCategories.map((cat) => (
+                        <option key={cat} value={cat}>{cat}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Audit Division *
+                    </label>
+                    <select
+                      required
+                      value={newAuditDivisionId}
+                      onChange={(e) => {
+                        const divId = e.target.value;
+                        setNewAuditDivisionId(divId);
+                        syncAddScheduleDefaults(newRiskScore, divId, newLastAudit);
+                      }}
+                      className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                    >
+                      <option value="">Select audit division</option>
+                      {auditDivisionRiskScales.map((scale) => (
+                        <option key={scale.id} value={scale.id}>{scale.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Entity Type *
+                    </label>
+                    <select
+                      required
+                      value={newType}
+                      onChange={(e) =>
+                        setNewType(e.target.value as UniverseRecord['type'])
+                      }
+                      className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                    >
+                      {dynamicEntityTypes.map((et) => (
+                        <option key={et} value={et}>{et}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Process Owner *
+                    </label>
+                    <select
+                      required
+                      value={newOwner}
+                      onChange={(e) => setNewOwner(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                    >
+                      {dynamicOwners.map((owner, idx) => (
+                        <option key={owner.id || `${owner.head}-${owner.unit}-${idx}`} value={`${owner.head} (${owner.unit})`}>
+                          {owner.head} — {owner.unit}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {addModalStep === 1 && (
+              <div className="space-y-3.5">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Likelihood (1–5) *
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      max={5}
+                      value={newLikelihood}
+                      onChange={(e) => {
+                        const l = Number(e.target.value);
+                        setNewLikelihood(l);
+                        if (!scoreOverridden) {
+                          const nextScore = l * newImpact;
+                          setNewRiskScore(nextScore);
+                          syncAddScheduleDefaults(nextScore, newAuditDivisionId, newLastAudit);
+                        }
+                      }}
+                      className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Impact (1–5) *
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      max={5}
+                      value={newImpact}
+                      onChange={(e) => {
+                        const i = Number(e.target.value);
+                        setNewImpact(i);
+                        if (!scoreOverridden) {
+                          const nextScore = newLikelihood * i;
+                          setNewRiskScore(nextScore);
+                          syncAddScheduleDefaults(nextScore, newAuditDivisionId, newLastAudit);
+                        }
+                      }}
+                      className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
+                    />
+                  </div>
+                </div>
+
+                <div className="bg-purple-50/75 dark:bg-purple-500/10 border border-purple-200/80 dark:border-purple-300/20 rounded-md p-3">
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block font-semibold text-[#492785] dark:text-purple-300">
+                      Risk Score (Auditor Defined)
+                    </label>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[11px] font-bold text-white ${
+                        computedAddLevel === 'High'
+                          ? 'bg-[#D97724]'
+                          : computedAddLevel === 'Medium'
+                          ? 'bg-[#C99E2C]'
+                          : 'bg-[#519E66]'
+                      }`}
+                    >
+                      {computedAddLevel} Risk (Score: {newRiskScore})
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-purple-300/75 mb-2">
+                    Auditor may define or directly override the risk score per entity (Calculated: {newLikelihood} × {newImpact} = {newLikelihood * newImpact}).
+                    {(() => {
+                      const activeScale = auditDivisionRiskScales.find((s) => s.id === newAuditDivisionId);
+                      return activeScale
+                        ? ` Division scale (${activeScale.name}, ${getScaleMinScore(activeScale)}–${getScaleMaxScore(activeScale)}): High ≥ ${activeScale.highMinScore}, Medium ≥ ${activeScale.mediumMinScore}.`
+                        : '';
+                    })()}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      min={(() => {
+                        const activeScale = auditDivisionRiskScales.find((s) => s.id === newAuditDivisionId);
+                        return Math.min(1, getScaleMinScore(activeScale));
+                      })()}
+                      max={(() => {
+                        const activeScale = auditDivisionRiskScales.find((s) => s.id === newAuditDivisionId);
+                        return Math.max(25, getScaleMaxScore(activeScale));
+                      })()}
+                      required
+                      value={newRiskScore}
+                      onChange={(e) => {
+                        const nextScore = Number(e.target.value);
+                        setNewRiskScore(nextScore);
+                        setScoreOverridden(true);
+                        syncAddScheduleDefaults(nextScore, newAuditDivisionId, newLastAudit);
+                      }}
+                      className="w-full px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs font-bold text-slate-900 dark:text-purple-50"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextScore = newLikelihood * newImpact;
+                        setNewRiskScore(nextScore);
+                        setScoreOverridden(false);
+                        syncAddScheduleDefaults(nextScore, newAuditDivisionId, newLastAudit);
+                      }}
+                      className="px-2.5 py-2 text-[11px] font-semibold text-slate-600 dark:text-purple-200/80 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-200/85 dark:border-purple-300/15 rounded hover:bg-purple-50/70 dark:hover:bg-white/10 shrink-0 cursor-pointer"
+                    >
+                      Reset to L × I
+                    </button>
+                  </div>
+                </div>
+
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Impact (1–5)
+                    Risk Notes &amp; Assessment Rationale
                   </label>
-                  <input
-                    type="number"
-                    required
-                    min={1}
-                    max={5}
-                    value={newImpact}
-                    onChange={(e) => {
-                      const i = Number(e.target.value);
-                      setNewImpact(i);
-                      if (!scoreOverridden) {
-                        const nextScore = newLikelihood * i;
-                        setNewRiskScore(nextScore);
-                        syncAddScheduleDefaults(nextScore, newAuditDivisionId, newLastAudit);
-                      }
-                    }}
-                    className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
+                  <textarea
+                    rows={3}
+                    maxLength={2000}
+                    value={newRiskNotes}
+                    onChange={(e) => setNewRiskNotes(e.target.value)}
+                    placeholder="Document the rationale for this entity's risk assessment."
+                    className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 placeholder:text-slate-400 dark:placeholder:text-purple-300/45 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
                   />
                 </div>
               </div>
+            )}
 
-              {/* Risk Score (Auditor Defined - short-term solution) */}
-              <div className="bg-purple-50/75 dark:bg-purple-500/10 border border-purple-200/80 dark:border-purple-300/20 rounded-md p-3">
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block font-semibold text-[#492785] dark:text-purple-300">
-                    Risk Score (Auditor Defined)
-                  </label>
-                  {(() => {
-                    const level = calculateRiskLevel(newRiskScore, newAuditDivisionId);
-                    return (
-                      <span
-                        className={`px-2 py-0.5 rounded text-[11px] font-bold text-white ${
-                          level === 'High'
-                            ? 'bg-[#D97724]'
-                            : level === 'Medium'
-                            ? 'bg-[#C99E2C]'
-                            : 'bg-[#519E66]'
-                        }`}
-                      >
-                        {level} Risk (Score: {newRiskScore})
-                      </span>
-                    );
-                  })()}
+            {addModalStep === 2 && (
+              <div className="space-y-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Last Audit Date *
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={newLastAudit}
+                      onChange={(e) => {
+                        const date = e.target.value;
+                        setNewLastAudit(date);
+                        syncAddScheduleDefaults(newRiskScore, newAuditDivisionId, date, cycleOverridden, nextDueOverridden, newCycleMonths);
+                      }}
+                      className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block font-semibold text-slate-700 dark:text-purple-200">
+                        Cycle (Months) *
+                      </label>
+                      {cycleOverridden && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const defaultCycle = getCycleMonths(computedAddLevel, newAuditDivisionId);
+                            setCycleOverridden(false);
+                            setNewCycleMonths(defaultCycle);
+                            if (!nextDueOverridden && newLastAudit) {
+                              setNewNextDue(computeNextDueIso(newLastAudit, defaultCycle));
+                            }
+                          }}
+                          className="text-[10px] font-semibold text-[#492785] dark:text-purple-300 hover:underline cursor-pointer"
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      max={60}
+                      value={newCycleMonths}
+                      onChange={(e) => {
+                        const nextCycle = Number(e.target.value);
+                        setNewCycleMonths(nextCycle);
+                        setCycleOverridden(true);
+                        if (!nextDueOverridden && newLastAudit) {
+                          setNewNextDue(computeNextDueIso(newLastAudit, nextCycle));
+                        }
+                      }}
+                      className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100 tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block font-semibold text-slate-700 dark:text-purple-200">
+                        Next Due Date
+                      </label>
+                      {nextDueOverridden && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNextDueOverridden(false);
+                            setNewNextDue(newLastAudit ? computeNextDueIso(newLastAudit, newCycleMonths) : '');
+                          }}
+                          className="text-[10px] font-semibold text-[#492785] dark:text-purple-300 hover:underline cursor-pointer"
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="date"
+                      value={newNextDue}
+                      onChange={(e) => {
+                        setNewNextDue(e.target.value);
+                        setNextDueOverridden(true);
+                      }}
+                      className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100"
+                    />
+                  </div>
                 </div>
-                <p className="text-[11px] text-slate-500 dark:text-purple-300/75 mb-2">
-                  Auditor may define or directly override the risk score per entity (Calculated: {newLikelihood} × {newImpact} = {newLikelihood * newImpact}).
-                  {(() => {
-                    const activeScale = auditDivisionRiskScales.find((s) => s.id === newAuditDivisionId);
-                    return activeScale
-                      ? ` Division scale (${activeScale.name}, ${getScaleMinScore(activeScale)}–${getScaleMaxScore(activeScale)}): High ≥ ${activeScale.highMinScore}, Medium ≥ ${activeScale.mediumMinScore}.`
-                      : '';
-                  })()}
+                <p className="text-[11px] text-slate-500 dark:text-purple-300/75 leading-relaxed">
+                  Cycle defaults to {computedAddLevel} risk ({getCycleMonths(computedAddLevel, newAuditDivisionId)} months) and Next Due follows Last Audit Date + Cycle; both remain editable.
                 </p>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="number"
-                    min={(() => {
-                      const activeScale = auditDivisionRiskScales.find((s) => s.id === newAuditDivisionId);
-                      return Math.min(1, getScaleMinScore(activeScale));
-                    })()}
-                    max={(() => {
-                      const activeScale = auditDivisionRiskScales.find((s) => s.id === newAuditDivisionId);
-                      return Math.max(25, getScaleMaxScore(activeScale));
-                    })()}
-                    required
-                    value={newRiskScore}
-                    onChange={(e) => {
-                      const nextScore = Number(e.target.value);
-                      setNewRiskScore(nextScore);
-                      setScoreOverridden(true);
-                      syncAddScheduleDefaults(nextScore, newAuditDivisionId, newLastAudit);
-                    }}
-                    className="w-full px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs font-bold text-slate-900 dark:text-purple-50"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextScore = newLikelihood * newImpact;
-                      setNewRiskScore(nextScore);
-                      setScoreOverridden(false);
-                      syncAddScheduleDefaults(nextScore, newAuditDivisionId, newLastAudit);
-                    }}
-                    className="px-2.5 py-2 text-[11px] font-semibold text-slate-600 dark:text-purple-200/80 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-200/85 dark:border-purple-300/15 rounded hover:bg-purple-50/70 dark:hover:bg-white/10 shrink-0"
-                  >
-                    Reset to L × I
-                  </button>
-                </div>
               </div>
+            )}
 
-              {/* Last Audit Date, Cycle (Months) & Next Due Date */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Last Audit Date
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={newLastAudit}
-                    onChange={(e) => {
-                      const date = e.target.value;
-                      setNewLastAudit(date);
-                      syncAddScheduleDefaults(newRiskScore, newAuditDivisionId, date, cycleOverridden, nextDueOverridden, newCycleMonths);
-                    }}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100"
-                  />
-                </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block font-semibold text-slate-700 dark:text-purple-200">
-                      Cycle (Months)
-                    </label>
-                    {cycleOverridden && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const defaultCycle = getCycleMonths(calculateRiskLevel(newRiskScore, newAuditDivisionId), newAuditDivisionId);
-                          setCycleOverridden(false);
-                          setNewCycleMonths(defaultCycle);
-                          if (!nextDueOverridden && newLastAudit) {
-                            setNewNextDue(computeNextDueIso(newLastAudit, defaultCycle));
-                          }
-                        }}
-                        className="text-[10px] font-semibold text-[#492785] dark:text-purple-300 hover:underline cursor-pointer"
-                      >
-                        Reset
-                      </button>
-                    )}
-                  </div>
-                  <input
-                    type="number"
-                    required
-                    min={1}
-                    max={60}
-                    value={newCycleMonths}
-                    onChange={(e) => {
-                      const nextCycle = Number(e.target.value);
-                      setNewCycleMonths(nextCycle);
-                      setCycleOverridden(true);
-                      if (!nextDueOverridden && newLastAudit) {
-                        setNewNextDue(computeNextDueIso(newLastAudit, nextCycle));
-                      }
-                    }}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100 tabular-nums"
-                  />
-                </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block font-semibold text-slate-700 dark:text-purple-200">
-                      Next Due Date
-                    </label>
-                    {nextDueOverridden && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setNextDueOverridden(false);
-                          setNewNextDue(newLastAudit ? computeNextDueIso(newLastAudit, newCycleMonths) : '');
-                        }}
-                        className="text-[10px] font-semibold text-[#492785] dark:text-purple-300 hover:underline cursor-pointer"
-                      >
-                        Reset
-                      </button>
-                    )}
-                  </div>
-                  <input
-                    type="date"
-                    value={newNextDue}
-                    onChange={(e) => {
-                      setNewNextDue(e.target.value);
-                      setNextDueOverridden(true);
-                    }}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100"
-                  />
-                </div>
-              </div>
-              <span className="text-[11px] text-slate-500 dark:text-purple-300/75 block">
-                Cycle defaults to {calculateRiskLevel(newRiskScore, newAuditDivisionId)} risk ({getCycleMonths(calculateRiskLevel(newRiskScore, newAuditDivisionId), newAuditDivisionId)} months) and Next Due follows Last Audit Date + Cycle, both editable.
-              </span>
-
-              <div>
-                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">Risk Notes</label>
-                <textarea
-                  rows={3}
-                  maxLength={2000}
-                  value={newRiskNotes}
-                  onChange={(e) => setNewRiskNotes(e.target.value)}
-                  placeholder="Document the rationale for this entity's risk assessment."
-                  className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 placeholder:text-slate-400 dark:placeholder:text-purple-300/45 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200/60 dark:border-purple-300/10">
-                <button
-                  type="button"
-                  onClick={() => setShowAddModal(false)}
-                  className="px-3.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md font-semibold text-slate-700 dark:text-purple-200 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-1.5 bg-[#492785] hover:bg-[#3b1f6b] text-white rounded-md font-semibold cursor-pointer"
-                >
-                  Save entity
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-        </ModalPortal>
-      )}
+            {addModalStep === 3 && (
+              <AuditTrailSection
+                summaryItems={[
+                  { label: 'Entity Name', value: newName.trim() || '—' },
+                  { label: 'Division / Category', value: newSubtitle || '—' },
+                  { label: 'Audit Division', value: addDivisionName },
+                  { label: 'Entity Type', value: newType || '—' },
+                  { label: 'Process Owner', value: newOwner || '—' },
+                  { label: 'Risk Rating & Score', value: `${computedAddLevel} Risk (${newRiskScore})` },
+                  {
+                    label: 'Audit Schedule',
+                    value: `${newLastAudit ? formatDateDisplay(newLastAudit) : '—'} → ${previewNextDueIso ? formatDateDisplay(previewNextDueIso) : 'Pending'} (${newCycleMonths} mo.)`,
+                  },
+                ]}
+                trailItems={[
+                  { label: 'Entity Reference', value: 'Auto-assigned (AU-XXX) on save' },
+                  { label: 'Created / Added By', value: currentActor },
+                  { label: 'Last Modified By', value: currentActor },
+                  { label: 'Modified Timestamp', value: 'Recorded upon submission' },
+                ]}
+                note="Confirm the entity details and audit schedule above. You can step back to adjust any section before saving."
+              />
+            )}
+          </SectionedModalForm>
+        );
+      })()}
 
       {/* Modal: Edit Entity */}
-      {editingRecord && (
-        <ModalPortal>
-        <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 z-[70]">
-          <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-lg w-full p-5 text-xs max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-200/60 dark:border-purple-300/10">
-              <h3 className="text-base font-bold text-slate-900 dark:text-purple-50">
-                Edit Auditable Entity
-              </h3>
-              <button
-                type="button"
-                onClick={() => setEditingRecord(null)}
-                className="text-slate-400 dark:text-purple-300/55 hover:text-slate-600 dark:hover:text-white font-bold cursor-pointer"
-              >
-                ✕
-              </button>
-            </div>
-            <form onSubmit={handleSaveEditEntity} className="mt-4 space-y-3.5">
-              {universeFormError && <p role="alert" className="text-xs text-rose-700 dark:text-rose-300">{universeFormError}</p>}
-              <div>
-                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                  Entity Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={editName}
-                  onChange={(e) => setEditName(e.target.value)}
-                  className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
-                />
-              </div>
+      {editingRecord && (() => {
+        const editSections: FormSectionDef[] = [
+          {
+            id: 'details',
+            label: 'Entity Details',
+            description: 'Update the auditable entity name, classification, audit division, and process owner.',
+          },
+          {
+            id: 'risk',
+            label: 'Risk Assessment',
+            description: 'Review or update likelihood, impact, risk score, and supporting risk rationale.',
+          },
+          {
+            id: 'dates',
+            label: 'Dates & Cycle',
+            description: 'Adjust last audit date, cycle length, next due date, and schedule status.',
+          },
+          {
+            id: 'trail',
+            label: 'Record & Trail',
+            description: 'Inspect record creation and modification history before committing changes.',
+          },
+        ];
+        const computedEditLevel = calculateRiskLevel(editRiskScore, editAuditDivisionId);
+        const editDivisionName = auditDivisionRiskScales.find((s) => s.id === editAuditDivisionId)?.name || 'Unassigned';
+        const previewEditDueIso = editNextDue.trim() || computeNextDueIso(editLastAudit, editCycleMonths);
+        const currentActor = getCurrentAccountEmail();
 
-              <div>
-                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                  Division / Category
-                </label>
-                <select
-                  required
-                  value={editSubtitle}
-                  onChange={(e) => setEditSubtitle(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
-                >
-                  {editSubtitle && !dynamicCategories.includes(editSubtitle) && (
-                    <option value={editSubtitle}>{editSubtitle}</option>
-                  )}
-                  {dynamicCategories.map((cat) => (
-                    <option key={cat} value={cat}>{cat}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                  Audit Division
-                </label>
-                <select
-                  value={editAuditDivisionId}
-                  onChange={(e) => {
-                    const divisionId = e.target.value;
-                    const nextCycle = editCycleOverridden
-                      ? editCycleMonths
-                      : getCycleMonths(calculateRiskLevel(editRiskScore, divisionId), divisionId);
-                    setEditAuditDivisionId(divisionId);
-                    if (!editCycleOverridden) setEditCycleMonths(nextCycle);
-                    if (!editNextDueOverridden) {
-                      const nextDueIso = computeNextDueIso(editLastAudit, nextCycle);
-                      if (nextDueIso) {
-                        setEditNextDue(nextDueIso);
-                        setEditNextDueStatus(computeNextDueStatus(nextDueIso));
-                      }
-                    }
-                  }}
-                  className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
-                >
-                  <option value="">Unassigned (use fallback scale)</option>
-                  {auditDivisionRiskScales.map((scale) => (
-                    <option key={scale.id} value={scale.id}>{scale.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
+        return (
+          <SectionedModalForm
+            title={`Edit Auditable Entity${editingRecord.code ? ` · ${editingRecord.code}` : ''}`}
+            subtitle="Modify entity classification, risk scoring, audit cycle dates, or ownership."
+            sections={editSections}
+            currentStep={editModalStep}
+            onStepChange={(next) => {
+              if (next > editModalStep && !validateEditEntityStep(editModalStep)) return;
+              setUniverseFormError(null);
+              setEditModalStep(next);
+            }}
+            onBeforeNext={(step) => validateEditEntityStep(step)}
+            onClose={() => {
+              setUniverseFormError(null);
+              setEditingRecord(null);
+            }}
+            onSubmit={handleSaveEditEntity}
+            submitLabel="Update entity"
+            allowQuickSave={true}
+            error={universeFormError}
+          >
+            {editModalStep === 0 && (
+              <div className="space-y-3.5">
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Entity Type
-                  </label>
-                  <select
-                    required
-                    value={editType}
-                    onChange={(e) =>
-                      setEditType(e.target.value as UniverseRecord['type'])
-                    }
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
-                  >
-                    {editType && !dynamicEntityTypes.includes(editType) && (
-                      <option value={editType}>{editType}</option>
-                    )}
-                    {dynamicEntityTypes.map((et) => (
-                      <option key={et} value={et}>{et}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Process Owner
-                  </label>
-                  <select
-                    required
-                    value={editOwner}
-                    onChange={(e) => setEditOwner(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
-                  >
-                    {editOwner && !dynamicOwners.some((owner) => `${owner.head} (${owner.unit})` === editOwner) && (
-                      <option value={editOwner}>{editOwner}</option>
-                    )}
-                    {dynamicOwners.map((owner, idx) => (
-                      <option key={owner.id || `${owner.head}-${owner.unit}-${idx}`} value={`${owner.head} (${owner.unit})`}>
-                        {owner.head} — {owner.unit}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {/* Likelihood & Impact */}
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Likelihood (1–5)
+                    Entity Name *
                   </label>
                   <input
-                    type="number"
+                    type="text"
                     required
-                    min={1}
-                    max={5}
-                    value={editLikelihood}
-                    onChange={(e) => setEditLikelihood(Number(e.target.value))}
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
                     className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
                   />
                 </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Impact (1–5)
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    min={1}
-                    max={5}
-                    value={editImpact}
-                    onChange={(e) => setEditImpact(Number(e.target.value))}
-                    className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
-                  />
-                </div>
-              </div>
 
-              {/* Risk Score (Auditor Defined) */}
-              <div className="bg-purple-50/75 dark:bg-purple-500/10 border border-purple-200/80 dark:border-purple-300/20 rounded-md p-3">
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block font-semibold text-[#492785] dark:text-purple-300">
-                    Risk Score (Auditor Defined)
-                  </label>
-                  {(() => {
-                    const level = calculateRiskLevel(editRiskScore, editAuditDivisionId);
-                    return (
-                      <span
-                        className={`px-2 py-0.5 rounded text-[11px] font-bold text-white ${
-                          level === 'High'
-                            ? 'bg-[#D97724]'
-                            : level === 'Medium'
-                            ? 'bg-[#C99E2C]'
-                            : 'bg-[#519E66]'
-                        }`}
-                      >
-                        {level} Risk (Score: {editRiskScore})
-                      </span>
-                    );
-                  })()}
-                </div>
-                <p className="text-[11px] text-slate-500 dark:text-purple-300/75 mb-2">
-                  Auditor may define or directly override the risk score per entity (Calculated: {editLikelihood} × {editImpact} = {editLikelihood * editImpact}).
-                  {(() => {
-                    const activeScale = auditDivisionRiskScales.find((s) => s.id === editAuditDivisionId);
-                    return activeScale
-                      ? ` Division scale (${activeScale.name}, ${getScaleMinScore(activeScale)}–${getScaleMaxScore(activeScale)}): High ≥ ${activeScale.highMinScore}, Medium ≥ ${activeScale.mediumMinScore}.`
-                      : '';
-                  })()}
-                </p>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="number"
-                    min={(() => {
-                      const activeScale = auditDivisionRiskScales.find((s) => s.id === editAuditDivisionId);
-                      return Math.min(1, getScaleMinScore(activeScale));
-                    })()}
-                    max={(() => {
-                      const activeScale = auditDivisionRiskScales.find((s) => s.id === editAuditDivisionId);
-                      return Math.max(25, getScaleMaxScore(activeScale));
-                    })()}
-                    required
-                    value={editRiskScore}
-                    onChange={(e) => {
-                      const nextScore = Number(e.target.value);
-                      setEditRiskScore(nextScore);
-                      const nextCycle = editCycleOverridden
-                        ? editCycleMonths
-                        : getCycleMonths(calculateRiskLevel(nextScore, editAuditDivisionId), editAuditDivisionId);
-                      if (!editCycleOverridden) setEditCycleMonths(nextCycle);
-                      if (!editNextDueOverridden) {
-                        const nextDueIso = computeNextDueIso(editLastAudit, nextCycle);
-                        if (nextDueIso) {
-                          setEditNextDue(nextDueIso);
-                          setEditNextDueStatus(computeNextDueStatus(nextDueIso));
-                        }
-                      }
-                    }}
-                    className="w-full px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs font-bold text-slate-900 dark:text-purple-50"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextScore = editLikelihood * editImpact;
-                      setEditRiskScore(nextScore);
-                      const nextCycle = editCycleOverridden
-                        ? editCycleMonths
-                        : getCycleMonths(calculateRiskLevel(nextScore, editAuditDivisionId), editAuditDivisionId);
-                      if (!editCycleOverridden) setEditCycleMonths(nextCycle);
-                      if (!editNextDueOverridden) {
-                        const nextDueIso = computeNextDueIso(editLastAudit, nextCycle);
-                        if (nextDueIso) {
-                          setEditNextDue(nextDueIso);
-                          setEditNextDueStatus(computeNextDueStatus(nextDueIso));
-                        }
-                      }
-                    }}
-                    className="px-2.5 py-2 text-[11px] font-semibold text-slate-600 dark:text-purple-200/80 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-200/85 dark:border-purple-300/15 rounded hover:bg-purple-50/70 dark:hover:bg-white/10 shrink-0"
-                  >
-                    Reset to L × I
-                  </button>
-                </div>
-              </div>
-
-              {/* Last Audit Date & Cycle */}
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Last Audit Date
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={editLastAudit}
-                    onChange={(e) => {
-                      const nextDate = e.target.value;
-                      setEditLastAudit(nextDate);
-                      if (!editNextDueOverridden) {
-                        const nextDueIso = computeNextDueIso(nextDate, editCycleMonths);
-                        if (nextDueIso) {
-                          setEditNextDue(nextDueIso);
-                          setEditNextDueStatus(computeNextDueStatus(nextDueIso));
-                        }
-                      }
-                    }}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100"
-                  />
-                </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block font-semibold text-slate-700 dark:text-purple-200">
-                      Cycle (Months)
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Division / Category *
                     </label>
-                    {editCycleOverridden && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const defaultCycle = getCycleMonths(calculateRiskLevel(editRiskScore, editAuditDivisionId), editAuditDivisionId);
-                          setEditCycleOverridden(false);
-                          setEditCycleMonths(defaultCycle);
-                          if (!editNextDueOverridden) {
-                            const nextDueIso = computeNextDueIso(editLastAudit, defaultCycle);
-                            if (nextDueIso) {
-                              setEditNextDue(nextDueIso);
-                              setEditNextDueStatus(computeNextDueStatus(nextDueIso));
-                            }
-                          }
-                        }}
-                        className="text-[10px] font-semibold text-[#492785] dark:text-purple-300 hover:underline cursor-pointer"
-                      >
-                        Reset
-                      </button>
-                    )}
+                    <select
+                      required
+                      value={editSubtitle}
+                      onChange={(e) => setEditSubtitle(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                    >
+                      {editSubtitle && !dynamicCategories.includes(editSubtitle) && (
+                        <option value={editSubtitle}>{editSubtitle}</option>
+                      )}
+                      {dynamicCategories.map((cat) => (
+                        <option key={cat} value={cat}>{cat}</option>
+                      ))}
+                    </select>
                   </div>
-                  <input
-                    type="number"
-                    min={1}
-                    max={60}
-                    value={editCycleMonths}
-                    onChange={(e) => {
-                      const nextCycle = Number(e.target.value);
-                      setEditCycleMonths(nextCycle);
-                      setEditCycleOverridden(true);
-                      if (!editNextDueOverridden) {
-                        const nextDueIso = computeNextDueIso(editLastAudit, nextCycle);
-                        if (nextDueIso) {
-                          setEditNextDue(nextDueIso);
-                          setEditNextDueStatus(computeNextDueStatus(nextDueIso));
-                        }
-                      }
-                    }}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100"
-                  />
-                </div>
-              </div>
 
-              {/* Next Due & Status */}
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block font-semibold text-slate-700 dark:text-purple-200">
-                      Next Due Date
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Audit Division
                     </label>
-                    {editNextDueOverridden && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditNextDueOverridden(false);
-                          const nextDueIso = computeNextDueIso(editLastAudit, editCycleMonths);
+                    <select
+                      value={editAuditDivisionId}
+                      onChange={(e) => {
+                        const divisionId = e.target.value;
+                        const nextCycle = editCycleOverridden
+                          ? editCycleMonths
+                          : getCycleMonths(calculateRiskLevel(editRiskScore, divisionId), divisionId);
+                        setEditAuditDivisionId(divisionId);
+                        if (!editCycleOverridden) setEditCycleMonths(nextCycle);
+                        if (!editNextDueOverridden) {
+                          const nextDueIso = computeNextDueIso(editLastAudit, nextCycle);
                           if (nextDueIso) {
                             setEditNextDue(nextDueIso);
                             setEditNextDueStatus(computeNextDueStatus(nextDueIso));
                           }
-                        }}
-                        className="text-[10px] font-semibold text-[#492785] dark:text-purple-300 hover:underline cursor-pointer"
-                      >
-                        Reset
-                      </button>
-                    )}
+                        }
+                      }}
+                      className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                    >
+                      <option value="">Unassigned (use fallback scale)</option>
+                      {auditDivisionRiskScales.map((scale) => (
+                        <option key={scale.id} value={scale.id}>{scale.name}</option>
+                      ))}
+                    </select>
                   </div>
-                  <input
-                    type="date"
-                    value={editNextDue}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setEditNextDue(val);
-                      setEditNextDueOverridden(true);
-                      if (val) setEditNextDueStatus(computeNextDueStatus(val));
-                    }}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100"
-                  />
                 </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Entity Type *
+                    </label>
+                    <select
+                      required
+                      value={editType}
+                      onChange={(e) =>
+                        setEditType(e.target.value as UniverseRecord['type'])
+                      }
+                      className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                    >
+                      {editType && !dynamicEntityTypes.includes(editType) && (
+                        <option value={editType}>{editType}</option>
+                      )}
+                      {dynamicEntityTypes.map((et) => (
+                        <option key={et} value={et}>{et}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Process Owner *
+                    </label>
+                    <select
+                      required
+                      value={editOwner}
+                      onChange={(e) => setEditOwner(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                    >
+                      {editOwner && !dynamicOwners.some((owner) => `${owner.head} (${owner.unit})` === editOwner) && (
+                        <option value={editOwner}>{editOwner}</option>
+                      )}
+                      {dynamicOwners.map((owner, idx) => (
+                        <option key={owner.id || `${owner.head}-${owner.unit}-${idx}`} value={`${owner.head} (${owner.unit})`}>
+                          {owner.head} — {owner.unit}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {editModalStep === 1 && (
+              <div className="space-y-3.5">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Likelihood (1–5) *
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      max={5}
+                      value={editLikelihood}
+                      onChange={(e) => setEditLikelihood(Number(e.target.value))}
+                      className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Impact (1–5) *
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      max={5}
+                      value={editImpact}
+                      onChange={(e) => setEditImpact(Number(e.target.value))}
+                      className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
+                    />
+                  </div>
+                </div>
+
+                <div className="bg-purple-50/75 dark:bg-purple-500/10 border border-purple-200/80 dark:border-purple-300/20 rounded-md p-3">
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block font-semibold text-[#492785] dark:text-purple-300">
+                      Risk Score (Auditor Defined)
+                    </label>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[11px] font-bold text-white ${
+                        computedEditLevel === 'High'
+                          ? 'bg-[#D97724]'
+                          : computedEditLevel === 'Medium'
+                          ? 'bg-[#C99E2C]'
+                          : 'bg-[#519E66]'
+                      }`}
+                    >
+                      {computedEditLevel} Risk (Score: {editRiskScore})
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-purple-300/75 mb-2">
+                    Auditor may define or directly override the risk score per entity (Calculated: {editLikelihood} × {editImpact} = {editLikelihood * editImpact}).
+                    {(() => {
+                      const activeScale = auditDivisionRiskScales.find((s) => s.id === editAuditDivisionId);
+                      return activeScale
+                        ? ` Division scale (${activeScale.name}, ${getScaleMinScore(activeScale)}–${getScaleMaxScore(activeScale)}): High ≥ ${activeScale.highMinScore}, Medium ≥ ${activeScale.mediumMinScore}.`
+                        : '';
+                    })()}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      min={(() => {
+                        const activeScale = auditDivisionRiskScales.find((s) => s.id === editAuditDivisionId);
+                        return Math.min(1, getScaleMinScore(activeScale));
+                      })()}
+                      max={(() => {
+                        const activeScale = auditDivisionRiskScales.find((s) => s.id === editAuditDivisionId);
+                        return Math.max(25, getScaleMaxScore(activeScale));
+                      })()}
+                      required
+                      value={editRiskScore}
+                      onChange={(e) => {
+                        const nextScore = Number(e.target.value);
+                        setEditRiskScore(nextScore);
+                        const nextCycle = editCycleOverridden
+                          ? editCycleMonths
+                          : getCycleMonths(calculateRiskLevel(nextScore, editAuditDivisionId), editAuditDivisionId);
+                        if (!editCycleOverridden) setEditCycleMonths(nextCycle);
+                        if (!editNextDueOverridden) {
+                          const nextDueIso = computeNextDueIso(editLastAudit, nextCycle);
+                          if (nextDueIso) {
+                            setEditNextDue(nextDueIso);
+                            setEditNextDueStatus(computeNextDueStatus(nextDueIso));
+                          }
+                        }
+                      }}
+                      className="w-full px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs font-bold text-slate-900 dark:text-purple-50"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextScore = editLikelihood * editImpact;
+                        setEditRiskScore(nextScore);
+                        const nextCycle = editCycleOverridden
+                          ? editCycleMonths
+                          : getCycleMonths(calculateRiskLevel(nextScore, editAuditDivisionId), editAuditDivisionId);
+                        if (!editCycleOverridden) setEditCycleMonths(nextCycle);
+                        if (!editNextDueOverridden) {
+                          const nextDueIso = computeNextDueIso(editLastAudit, nextCycle);
+                          if (nextDueIso) {
+                            setEditNextDue(nextDueIso);
+                            setEditNextDueStatus(computeNextDueStatus(nextDueIso));
+                          }
+                        }
+                      }}
+                      className="px-2.5 py-2 text-[11px] font-semibold text-slate-600 dark:text-purple-200/80 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-200/85 dark:border-purple-300/15 rounded hover:bg-purple-50/70 dark:hover:bg-white/10 shrink-0 cursor-pointer"
+                    >
+                      Reset to L × I
+                    </button>
+                  </div>
+                </div>
+
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Schedule Status
+                    Risk Notes &amp; Assessment Rationale
                   </label>
-                  <select
-                    value={editNextDueStatus}
-                    onChange={(e) => setEditNextDueStatus(e.target.value as any)}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
-                  >
-                    <option value="On track">On track</option>
-                    <option value="Due soon">Due soon</option>
-                    <option value="Overdue">Overdue</option>
-                  </select>
+                  <textarea
+                    rows={3}
+                    maxLength={2000}
+                    value={editRiskNotes}
+                    onChange={(e) => setEditRiskNotes(e.target.value)}
+                    placeholder="Document the rationale for this entity's risk assessment."
+                    className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 placeholder:text-slate-400 dark:placeholder:text-purple-300/45 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
+                  />
                 </div>
               </div>
+            )}
 
-              <div>
-                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">Risk Notes</label>
-                <textarea
-                  rows={3}
-                  maxLength={2000}
-                  value={editRiskNotes}
-                  onChange={(e) => setEditRiskNotes(e.target.value)}
-                  placeholder="Document the rationale for this entity's risk assessment."
-                  className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 placeholder:text-slate-400 dark:placeholder:text-purple-300/45 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
-                />
-              </div>
+            {editModalStep === 2 && (
+              <div className="space-y-3.5">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Last Audit Date
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={editLastAudit}
+                      onChange={(e) => {
+                        const nextDate = e.target.value;
+                        setEditLastAudit(nextDate);
+                        if (!editNextDueOverridden) {
+                          const nextDueIso = computeNextDueIso(nextDate, editCycleMonths);
+                          if (nextDueIso) {
+                            setEditNextDue(nextDueIso);
+                            setEditNextDueStatus(computeNextDueStatus(nextDueIso));
+                          }
+                        }
+                      }}
+                      className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block font-semibold text-slate-700 dark:text-purple-200">
+                        Cycle (Months) *
+                      </label>
+                      {editCycleOverridden && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const defaultCycle = getCycleMonths(computedEditLevel, editAuditDivisionId);
+                            setEditCycleOverridden(false);
+                            setEditCycleMonths(defaultCycle);
+                            if (!editNextDueOverridden) {
+                              const nextDueIso = computeNextDueIso(editLastAudit, defaultCycle);
+                              if (nextDueIso) {
+                                setEditNextDue(nextDueIso);
+                                setEditNextDueStatus(computeNextDueStatus(nextDueIso));
+                              }
+                            }
+                          }}
+                          className="text-[10px] font-semibold text-[#492785] dark:text-purple-300 hover:underline cursor-pointer"
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="number"
+                      min={1}
+                      max={60}
+                      value={editCycleMonths}
+                      onChange={(e) => {
+                        const nextCycle = Number(e.target.value);
+                        setEditCycleMonths(nextCycle);
+                        setEditCycleOverridden(true);
+                        if (!editNextDueOverridden) {
+                          const nextDueIso = computeNextDueIso(editLastAudit, nextCycle);
+                          if (nextDueIso) {
+                            setEditNextDue(nextDueIso);
+                            setEditNextDueStatus(computeNextDueStatus(nextDueIso));
+                          }
+                        }
+                      }}
+                      className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100"
+                    />
+                  </div>
+                </div>
 
-              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200/60 dark:border-purple-300/10">
-                <button
-                  type="button"
-                  onClick={() => setEditingRecord(null)}
-                  className="px-3.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md font-semibold text-slate-700 dark:text-purple-200 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-1.5 bg-[#492785] hover:bg-[#3b1f6b] text-white rounded-md font-semibold cursor-pointer"
-                >
-                  Update entity
-                </button>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block font-semibold text-slate-700 dark:text-purple-200">
+                        Next Due Date
+                      </label>
+                      {editNextDueOverridden && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditNextDueOverridden(false);
+                            const nextDueIso = computeNextDueIso(editLastAudit, editCycleMonths);
+                            if (nextDueIso) {
+                              setEditNextDue(nextDueIso);
+                              setEditNextDueStatus(computeNextDueStatus(nextDueIso));
+                            }
+                          }}
+                          className="text-[10px] font-semibold text-[#492785] dark:text-purple-300 hover:underline cursor-pointer"
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="date"
+                      value={editNextDue}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setEditNextDue(val);
+                        setEditNextDueOverridden(true);
+                        if (val) setEditNextDueStatus(computeNextDueStatus(val));
+                      }}
+                      className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Schedule Status
+                    </label>
+                    <select
+                      value={editNextDueStatus}
+                      onChange={(e) => setEditNextDueStatus(e.target.value as any)}
+                      className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                    >
+                      <option value="On track">On track</option>
+                      <option value="Due soon">Due soon</option>
+                      <option value="Overdue">Overdue</option>
+                    </select>
+                  </div>
+                </div>
               </div>
-            </form>
-          </div>
-        </div>
-        </ModalPortal>
-      )}
+            )}
+
+            {editModalStep === 3 && (
+              <AuditTrailSection
+                summaryItems={[
+                  { label: 'Entity Code', value: editingRecord.code || editingRecord.id.toUpperCase() },
+                  { label: 'Entity Name', value: editName.trim() || '—' },
+                  { label: 'Division / Category', value: editSubtitle || '—' },
+                  { label: 'Audit Division', value: editDivisionName },
+                  { label: 'Risk Rating & Score', value: `${computedEditLevel} Risk (${editRiskScore})` },
+                  {
+                    label: 'Schedule & Status',
+                    value: `${editLastAudit ? formatDateDisplay(editLastAudit) : '—'} → ${previewEditDueIso ? formatDateDisplay(previewEditDueIso) : 'Pending'} (${editNextDueStatus})`,
+                  },
+                ]}
+                trailItems={[
+                  { label: 'Created / Added By', value: editingRecord.addedBy || '—' },
+                  { label: 'Previous Modifier', value: editingRecord.modifiedBy || '—' },
+                  { label: 'Last Modified Date', value: formatAuditDate(editingRecord.modifiedAt) },
+                  { label: 'Updating Account', value: currentActor },
+                ]}
+                note="Saving updates the audit universe record and records your account as the latest modifier."
+              />
+            )}
+          </SectionedModalForm>
+        );
+      })()}
     </div>
   );
 };
@@ -2209,6 +2347,7 @@ export const IssuesView: React.FC<{
     activeLifecycleStage === 6 ? 'For validation' : 'Open'
   );
   const [selectedIssue, setSelectedIssue] = useState<IssueRegisterItem | null>(null);
+  const [issueModalStep, setIssueModalStep] = useState(0);
   const [extensionDate, setExtensionDate] = useState('');
   const [extensionReason, setExtensionReason] = useState('');
   const [closureRemarks, setClosureRemarks] = useState('');
@@ -2486,6 +2625,7 @@ export const IssuesView: React.FC<{
                     <button
                       type="button"
                       onClick={() => {
+                        setIssueModalStep(0);
                         setSelectedIssue(iss);
                         setExtensionDate(toDateInputValue(iss.currentDue));
                         setExtensionReason('');
@@ -2514,61 +2654,103 @@ export const IssuesView: React.FC<{
       </div>
 
       {/* Modal: Manage Issue (Extension / Evidence Validation & Closure) */}
-      {selectedIssue && (
-        <ModalPortal>
-        <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 z-[70]">
-          <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-lg w-full p-5 space-y-3 text-xs max-h-[90vh] overflow-y-auto">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <span className="font-mono-tabular font-bold text-slate-500 dark:text-purple-300/75">
-                  {selectedIssue.ref} · {selectedIssue.auditRef}
-                </span>
-                <h3 className="text-base font-bold text-slate-900 dark:text-purple-50 mt-0.5">
-                  {selectedIssue.title}
-                </h3>
-              </div>
-              <span className="px-2.5 py-0.5 rounded bg-purple-100/55 dark:bg-white/[0.08] text-slate-800 dark:text-purple-100 font-semibold">
-                {selectedIssue.status}
-              </span>
-            </div>
+      {selectedIssue && (() => {
+        const issueSections: FormSectionDef[] = [
+          {
+            id: 'overview',
+            label: 'Issue Overview',
+            description: 'Review issue classification, action owner, and agreed remediation plan.',
+          },
+          {
+            id: 'remediation',
+            label: 'Dates & Remediation',
+            description: 'Manage target due-date extensions or validate remediation evidence to close the issue.',
+          },
+          {
+            id: 'trail',
+            label: 'Audit Trail',
+            description: 'Inspect modification history, latest extension rationale, and closure validation records.',
+          },
+        ];
 
-            <div className="p-3 bg-white/55 dark:bg-white/[0.04] rounded border border-slate-200/85 dark:border-purple-300/15 space-y-1.5">
-              <div>
-                <strong className="text-slate-900 dark:text-purple-50">Action Owner:</strong>{' '}
-                {selectedIssue.owner} ({selectedIssue.ownerUnit})
-              </div>
-              <div>
-                <strong className="text-slate-900 dark:text-purple-50">Agreed Action Plan:</strong>{' '}
-                {selectedIssue.actionPlanSummary}
-              </div>
-              <div>
-                <strong className="text-slate-900 dark:text-purple-50">Target Dates:</strong> Original{' '}
-                {selectedIssue.originalDue} → Current {selectedIssue.currentDue} (
-                {selectedIssue.extensionCount} extensions)
-              </div>
-              {selectedIssue.extensionReason && (
-                <div>
-                  <strong className="text-slate-900 dark:text-purple-50">Latest extension reason:</strong>{' '}
-                  {selectedIssue.extensionReason}
+        return (
+          <SectionedModalForm
+            title={selectedIssue.title}
+            subtitle={`${selectedIssue.ref} · ${selectedIssue.auditRef} · Status: ${selectedIssue.status}`}
+            sections={issueSections}
+            currentStep={issueModalStep}
+            onStepChange={setIssueModalStep}
+            onClose={() => setSelectedIssue(null)}
+            cancelLabel="Close"
+          >
+            {issueModalStep === 0 && (
+              <div className="divide-y divide-slate-200/70 dark:divide-purple-300/10 border border-slate-200/80 dark:border-purple-300/15 rounded-lg bg-purple-50/40 dark:bg-white/[0.03]">
+                <div className="px-3.5 py-2.5 flex items-start justify-between gap-4">
+                  <span className="text-slate-500 dark:text-purple-300/75 font-medium shrink-0">Issue &amp; Audit Ref</span>
+                  <span className="font-mono-tabular font-semibold text-slate-900 dark:text-purple-50 text-right">
+                    {selectedIssue.ref} · {selectedIssue.auditRef}
+                  </span>
                 </div>
-              )}
-            </div>
+                <div className="px-3.5 py-2.5 flex items-start justify-between gap-4">
+                  <span className="text-slate-500 dark:text-purple-300/75 font-medium shrink-0">Current Status</span>
+                  <span className="font-semibold text-slate-900 dark:text-purple-50 text-right">
+                    {selectedIssue.status} ({selectedIssue.severity})
+                  </span>
+                </div>
+                <div className="px-3.5 py-2.5 flex items-start justify-between gap-4">
+                  <span className="text-slate-500 dark:text-purple-300/75 font-medium shrink-0">Action Owner</span>
+                  <span className="font-semibold text-slate-900 dark:text-purple-50 text-right">
+                    {selectedIssue.owner} ({selectedIssue.ownerUnit})
+                  </span>
+                </div>
+                <div className="px-3.5 py-2.5 space-y-1">
+                  <span className="block text-slate-500 dark:text-purple-300/75 font-medium">Agreed Action Plan</span>
+                  <p className="text-slate-800 dark:text-purple-100 leading-relaxed">
+                    {selectedIssue.actionPlanSummary || '—'}
+                  </p>
+                </div>
+              </div>
+            )}
 
-            {selectedIssue.status !== 'Closed' && (
-              <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                      Grant Due-Date Extension
-                    </label>
-                    <div className="flex gap-2">
+            {issueModalStep === 1 && (
+              <div className="space-y-4">
+                <div className="divide-y divide-slate-200/70 dark:divide-purple-300/10 border border-slate-200/80 dark:border-purple-300/15 rounded-lg bg-white/60 dark:bg-white/[0.03]">
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-4">
+                    <span className="text-slate-500 dark:text-purple-300/75 font-medium">Original Due Date</span>
+                    <span className="font-semibold tabular-nums text-slate-900 dark:text-purple-50">{selectedIssue.originalDue}</span>
+                  </div>
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-4">
+                    <span className="text-slate-500 dark:text-purple-300/75 font-medium">Current Target Due Date</span>
+                    <span className="font-semibold tabular-nums text-slate-900 dark:text-purple-50">
+                      {selectedIssue.currentDue} ({selectedIssue.extensionCount} extensions)
+                    </span>
+                  </div>
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-4">
+                    <span className="text-slate-500 dark:text-purple-300/75 font-medium">Timeline Standing</span>
+                    <span className="font-medium text-slate-800 dark:text-purple-100">{selectedIssue.daysStatus}</span>
+                  </div>
+                </div>
+
+                {selectedIssue.status !== 'Closed' ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="p-3.5 rounded-lg border border-slate-200/85 dark:border-purple-300/15 bg-white/65 dark:bg-white/[0.03] space-y-2.5">
+                      <label className="block font-semibold text-slate-800 dark:text-purple-100">
+                        Grant Due-Date Extension
+                      </label>
                       <input
                         type="date"
-                        required
                         min={toDateInputValue(selectedIssue.currentDue) || undefined}
                         value={extensionDate}
                         onChange={(e) => setExtensionDate(e.target.value)}
-                        className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl"
+                        className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
+                      />
+                      <textarea
+                        rows={2}
+                        maxLength={1000}
+                        value={extensionReason}
+                        onChange={(e) => setExtensionReason(e.target.value)}
+                        placeholder="Explain why the current due date cannot be met."
+                        className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
                       />
                       <button
                         type="button"
@@ -2578,63 +2760,63 @@ export const IssuesView: React.FC<{
                           !extensionReason.trim()
                         }
                         onClick={() => handleGrantExtension(selectedIssue)}
-                        className="px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded font-semibold text-slate-800 dark:text-purple-100 hover:bg-purple-50/70 dark:hover:bg-white/10 cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+                        className="w-full px-3 py-1.5 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded font-semibold text-slate-800 dark:text-purple-100 hover:bg-purple-50/70 dark:hover:bg-white/10 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                       >
-                        Extend
+                        Extend Due Date
                       </button>
                     </div>
-                    <textarea
-                      required
-                      rows={2}
-                      maxLength={1000}
-                      value={extensionReason}
-                      onChange={(e) => setExtensionReason(e.target.value)}
-                      placeholder="Explain why the current due date cannot be met."
-                      className="w-full mt-2 px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded"
-                    />
-                  </div>
 
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                      Closure Evidence / Validation Note
-                    </label>
-                    <textarea
-                      required
-                      rows={3}
-                      maxLength={2000}
-                      value={closureRemarks}
-                      onChange={(e) => setClosureRemarks(e.target.value)}
-                      placeholder="Reference the evidence reviewed and record the validation outcome."
-                      className="w-full px-2.5 py-1.5 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded"
-                    />
+                    <div className="p-3.5 rounded-lg border border-slate-200/85 dark:border-purple-300/15 bg-white/65 dark:bg-white/[0.03] space-y-2.5">
+                      <label className="block font-semibold text-slate-800 dark:text-purple-100">
+                        Closure Evidence / Validation Note
+                      </label>
+                      <textarea
+                        rows={4}
+                        maxLength={2000}
+                        value={closureRemarks}
+                        onChange={(e) => setClosureRemarks(e.target.value)}
+                        placeholder="Reference the evidence reviewed and record the validation outcome."
+                        className="w-full px-2.5 py-1.5 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded"
+                      />
+                      <button
+                        type="button"
+                        disabled={!closureRemarks.trim()}
+                        onClick={() => handleValidateClose(selectedIssue)}
+                        className="w-full px-3 py-1.5 bg-teal-700 hover:bg-teal-800 text-white rounded font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        Validate evidence &amp; close issue
+                      </button>
+                    </div>
                   </div>
-                </div>
-              </>
+                ) : (
+                  <div className="p-3 rounded-lg bg-emerald-50/80 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-400/25 text-emerald-900 dark:text-emerald-200">
+                    This issue has been validated and closed. Review the closure evidence note in the Audit Trail page.
+                  </div>
+                )}
+              </div>
             )}
 
-            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200/60 dark:border-purple-300/10">
-              <button
-                type="button"
-                onClick={() => setSelectedIssue(null)}
-                className="px-3.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md font-semibold text-slate-700 dark:text-purple-200 cursor-pointer"
-              >
-                Close
-              </button>
-              {selectedIssue.status !== 'Closed' && (
-                <button
-                  type="button"
-                  disabled={!closureRemarks.trim()}
-                  onClick={() => handleValidateClose(selectedIssue)}
-                  className="px-4 py-1.5 bg-teal-700 hover:bg-teal-800 text-white rounded-md font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  Validate evidence &amp; close issue
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-        </ModalPortal>
-      )}
+            {issueModalStep === 2 && (
+              <AuditTrailSection
+                summaryItems={[
+                  { label: 'Issue Reference', value: selectedIssue.ref },
+                  { label: 'Engagement Reference', value: selectedIssue.auditRef },
+                  { label: 'Current Status', value: selectedIssue.status },
+                  { label: 'Original → Current Due', value: `${selectedIssue.originalDue} → ${selectedIssue.currentDue}` },
+                  { label: 'Extensions Granted', value: `${selectedIssue.extensionCount}` },
+                ]}
+                trailItems={[
+                  { label: 'Created / Added By', value: selectedIssue.addedBy || '—' },
+                  { label: 'Last Modified By', value: selectedIssue.modifiedBy || '—' },
+                  { label: 'Last Modified Date', value: formatAuditDate(selectedIssue.modifiedAt) },
+                  { label: 'Latest Extension Reason', value: selectedIssue.extensionReason || 'None recorded' },
+                  { label: 'Closure Validation Note', value: selectedIssue.evidenceNote || 'Pending closure validation' },
+                ]}
+              />
+            )}
+          </SectionedModalForm>
+        );
+      })()}
     </div>
   );
 };
@@ -3560,6 +3742,7 @@ export const MasterDataSetupAccessView: React.FC<{
 
   // ── Modal State for Auditors ───────────────────────────────────────────────
   const [showAuditorModal, setShowAuditorModal] = useState(false);
+  const [auditorModalStep, setAuditorModalStep] = useState(0);
   const [editingAuditorEmail, setEditingAuditorEmail] = useState<string | null>(null);
   const [auditorFormName, setAuditorFormName] = useState('');
   const [auditorFormRole, setAuditorFormRole] = useState('Assisting Auditor');
@@ -3570,6 +3753,7 @@ export const MasterDataSetupAccessView: React.FC<{
 
   // ── Modal State for Auditee Directory ──────────────────────────────────────
   const [showAuditeeModal, setShowAuditeeModal] = useState(false);
+  const [auditeeModalStep, setAuditeeModalStep] = useState(0);
   const [editingAuditeeId, setEditingAuditeeId] = useState<string | null>(null);
   const [editingAuditeeUnit, setEditingAuditeeUnit] = useState<string | null>(null);
   const [auditeeFormUnit, setAuditeeFormUnit] = useState('');
@@ -3610,6 +3794,7 @@ export const MasterDataSetupAccessView: React.FC<{
 
   // ── Edit Access Modal State ────────────────────────────────────────────────
   const [editingAccessUser, setEditingAccessUser] = useState<any | null>(null);
+  const [accessEditModalStep, setAccessEditModalStep] = useState(0);
   const [editFormName, setEditFormName] = useState('');
   const [editFormEmail, setEditFormEmail] = useState('');
   const [editFormRole, setEditFormRole] = useState('Auditor');
@@ -3812,6 +3997,7 @@ export const MasterDataSetupAccessView: React.FC<{
   const [accessSubTab, setAccessSubTab] = useState<'users' | 'roles' | 'security'>('users');
   const [accessNotice, setAccessNotice] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
   const [showAddUserForm, setShowAddUserForm] = useState(false);
+  const [addUserModalStep, setAddUserModalStep] = useState(0);
   const [newUserName, setNewUserName] = useState('');
   const [newUserEmail, setNewUserEmail] = useState('');
   const [newUserEmployeeNo, setNewUserEmployeeNo] = useState('');
@@ -4160,6 +4346,7 @@ export const MasterDataSetupAccessView: React.FC<{
 
   // ── Handlers: Edit Access Modal ────────────────────────────────────────────
   const handleOpenEditAccess = (usr: any) => {
+    setAccessEditModalStep(0);
     setEditingAccessUser(usr);
     setEditFormName(usr.name);
     setEditFormEmail(usr.email || '');
@@ -4509,6 +4696,7 @@ export const MasterDataSetupAccessView: React.FC<{
   // ── Handlers: Auditors List ────────────────────────────────────────────────
   const handleOpenAddAuditor = () => {
     setAuditorFormError(null);
+    setAuditorModalStep(0);
     setEditingAuditorEmail(null);
     setAuditorFormName('');
     setAuditorFormRole('Assisting Auditor');
@@ -4520,6 +4708,7 @@ export const MasterDataSetupAccessView: React.FC<{
 
   const handleOpenEditAuditor = (aud: AuditorRecord) => {
     setAuditorFormError(null);
+    setAuditorModalStep(0);
     setEditingAuditorEmail(aud.email);
     setAuditorFormName(aud.name);
     setAuditorFormRole(aud.role);
@@ -4529,36 +4718,51 @@ export const MasterDataSetupAccessView: React.FC<{
     setShowAuditorModal(true);
   };
 
+  const validateAuditorStep = (step: number): boolean => {
+    if (step === 0) {
+      const trimmedName = auditorFormName.trim();
+      const trimmedEmail = auditorFormEmail.trim();
+      if (!trimmedName || !auditorFormRole.trim() || !trimmedEmail) {
+        setAuditorFormError('Auditor Name, Role / Position, and Email Address are required.');
+        return false;
+      }
+      const editingEmailLower = editingAuditorEmail?.trim().toLowerCase() ?? null;
+      const duplicateEmail = auditorsList.find(
+        (a) =>
+          a.email.trim().toLowerCase() === trimmedEmail.toLowerCase() &&
+          a.email.trim().toLowerCase() !== editingEmailLower
+      );
+      if (duplicateEmail) {
+        setAuditorFormError(
+          `Possible duplicate auditor: email "${trimmedEmail}" is already assigned to ${duplicateEmail.name}.`
+        );
+        return false;
+      }
+      const duplicateName = auditorsList.find(
+        (a) =>
+          a.name.trim().toLowerCase() === trimmedName.toLowerCase() &&
+          a.email.trim().toLowerCase() !== editingEmailLower
+      );
+      if (duplicateName) {
+        setAuditorFormError(
+          `Possible duplicate auditor: "${trimmedName}" is already registered (${duplicateName.email}).`
+        );
+        return false;
+      }
+    }
+    setAuditorFormError(null);
+    return true;
+  };
+
   const handleSaveAuditor = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!validateAuditorStep(0)) {
+      setAuditorModalStep(0);
+      return;
+    }
     setAuditorFormError(null);
     const trimmedName = auditorFormName.trim();
     const trimmedEmail = auditorFormEmail.trim();
-    if (!trimmedName || !trimmedEmail) return;
-
-    const editingEmailLower = editingAuditorEmail?.trim().toLowerCase() ?? null;
-    const duplicateEmail = auditorsList.find(
-      (a) =>
-        a.email.trim().toLowerCase() === trimmedEmail.toLowerCase() &&
-        a.email.trim().toLowerCase() !== editingEmailLower
-    );
-    if (duplicateEmail) {
-      setAuditorFormError(
-        `Possible duplicate auditor: email "${trimmedEmail}" is already assigned to ${duplicateEmail.name}.`
-      );
-      return;
-    }
-    const duplicateName = auditorsList.find(
-      (a) =>
-        a.name.trim().toLowerCase() === trimmedName.toLowerCase() &&
-        a.email.trim().toLowerCase() !== editingEmailLower
-    );
-    if (duplicateName) {
-      setAuditorFormError(
-        `Possible duplicate auditor: "${trimmedName}" is already registered (${duplicateName.email}).`
-      );
-      return;
-    }
 
     const item: AuditorRecord = {
       name: trimmedName,
@@ -4610,6 +4814,7 @@ export const MasterDataSetupAccessView: React.FC<{
   // ── Handlers: Auditee Directory ────────────────────────────────────────────
   const handleOpenAddAuditee = () => {
     setAuditeeFormError(null);
+    setAuditeeModalStep(0);
     setEditingAuditeeId(null);
     setEditingAuditeeUnit(null);
     setAuditeeFormUnit('');
@@ -4623,6 +4828,7 @@ export const MasterDataSetupAccessView: React.FC<{
 
   const handleOpenEditAuditee = (dir: AuditeeUnitRecord) => {
     setAuditeeFormError(null);
+    setAuditeeModalStep(0);
     setEditingAuditeeId(dir.id ?? null);
     setEditingAuditeeUnit(dir.unit);
     setAuditeeFormUnit(dir.unit);
@@ -4634,24 +4840,39 @@ export const MasterDataSetupAccessView: React.FC<{
     setShowAuditeeModal(true);
   };
 
+  const validateAuditeeStep = (step: number): boolean => {
+    if (step === 0) {
+      const trimmedUnit = auditeeFormUnit.trim();
+      const trimmedHead = auditeeFormHead.trim();
+      if (!trimmedUnit || !trimmedHead) {
+        setAuditeeFormError('Department / Unit Name and Unit Head Full Name are required.');
+        return false;
+      }
+      const duplicateUnit = auditeeDirectory.find(
+        (d) =>
+          d.id !== editingAuditeeId &&
+          d.unit.trim().toLowerCase() === trimmedUnit.toLowerCase()
+      );
+      if (duplicateUnit) {
+        setAuditeeFormError(
+          `Possible duplicate record: "${trimmedUnit}" is already registered under ${duplicateUnit.head} (${duplicateUnit.email}).`
+        );
+        return false;
+      }
+    }
+    setAuditeeFormError(null);
+    return true;
+  };
+
   const handleSaveAuditee = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!validateAuditeeStep(0)) {
+      setAuditeeModalStep(0);
+      return;
+    }
     setAuditeeFormError(null);
     const trimmedUnit = auditeeFormUnit.trim();
     const trimmedHead = auditeeFormHead.trim();
-    if (!trimmedUnit || !trimmedHead) return;
-
-    const duplicateUnit = auditeeDirectory.find(
-      (d) =>
-        d.id !== editingAuditeeId &&
-        d.unit.trim().toLowerCase() === trimmedUnit.toLowerCase()
-    );
-    if (duplicateUnit) {
-      setAuditeeFormError(
-        `Possible duplicate record: "${trimmedUnit}" is already registered under ${duplicateUnit.head} (${duplicateUnit.email}).`
-      );
-      return;
-    }
 
     const existing = editingAuditeeId
       ? auditeeDirectory.find((d) => d.id === editingAuditeeId)
@@ -4972,37 +5193,54 @@ export const MasterDataSetupAccessView: React.FC<{
     }
   };
 
-  const handleAddUser = async () => {
+  const validateAddUserStep = (step: number): boolean => {
     setNewUserNameError('');
     setNewUserFormError('');
-    if (!newUserName.trim() || !newUserEmail.trim()) {
-      const err = 'Full name and email address are required.';
-      setNewUserFormError(err);
-      notifyAccess('error', err);
-      return;
-    }
-    const existingUsernames = accessUsers.map((u) => u.email.split('@')[0]);
-    const candidateUsername = deriveUsername(newUserEmail, newUserName);
-    if (isUsernameTaken(candidateUsername, existingUsernames)) {
-      const err = `IA-2: Username "${candidateUsername}" already exists. Each user must have a unique username/ID.`;
-      setNewUserNameError(err);
-      setNewUserFormError(err);
-      return;
-    }
-    const newUserAccessRole = normalizeRole(newUserRole);
-    if (newUserPassword) {
-      const isPrivileged = isSystemAdminRole(newUserRole) || newUserAccessRole === 'System administrator';
-      const { valid, violations } = validatePasswordStrength(newUserPassword, isPrivileged);
-      if (!valid) {
-        const hint = !/[^a-zA-Z0-9]/.test(newUserPassword)
-          ? ` (Tip: add a special symbol like "!" or "@" to your password, e.g. ${newUserPassword}!)`
-          : '';
-        const errMsg = `Password does not meet BSP/BSSC policy: ${violations[0]}${hint}`;
-        setNewUserFormError(errMsg);
-        notifyAccess('error', `PM-1/PM-2: ${violations[0]}`);
-        return;
+    if (step === 0) {
+      if (!newUserName.trim() || !newUserEmail.trim()) {
+        const err = 'Full name and email address are required.';
+        setNewUserFormError(err);
+        return false;
+      }
+      const existingUsernames = accessUsers.map((u) => u.email.split('@')[0]);
+      const candidateUsername = deriveUsername(newUserEmail, newUserName);
+      if (isUsernameTaken(candidateUsername, existingUsernames)) {
+        const err = `IA-2: Username "${candidateUsername}" already exists. Each user must have a unique username/ID.`;
+        setNewUserNameError(err);
+        setNewUserFormError(err);
+        return false;
+      }
+    } else if (step === 1) {
+      const newUserAccessRole = normalizeRole(newUserRole);
+      if (newUserPassword) {
+        const isPrivileged = isSystemAdminRole(newUserRole) || newUserAccessRole === 'System administrator';
+        const { valid, violations } = validatePasswordStrength(newUserPassword, isPrivileged);
+        if (!valid) {
+          const hint = !/[^a-zA-Z0-9]/.test(newUserPassword)
+            ? ` (Tip: add a special symbol like "!" or "@" to your password, e.g. ${newUserPassword}!)`
+            : '';
+          const errMsg = `Password does not meet BSP/BSSC policy: ${violations[0]}${hint}`;
+          setNewUserFormError(errMsg);
+          return false;
+        }
       }
     }
+    return true;
+  };
+
+  const handleAddUser = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!validateAddUserStep(0)) {
+      setAddUserModalStep(0);
+      return;
+    }
+    if (!validateAddUserStep(1)) {
+      setAddUserModalStep(1);
+      notifyAccess('error', newUserFormError || 'Password does not meet policy requirements.');
+      return;
+    }
+    const candidateUsername = deriveUsername(newUserEmail, newUserName);
+    const newUserAccessRole = normalizeRole(newUserRole);
     const issuedPassword = newUserPassword.trim() || generateTemporaryPassword();
     const newAcc = {
       id: `acc-${Date.now()}`,
@@ -5911,231 +6149,304 @@ export const MasterDataSetupAccessView: React.FC<{
         )}
 
         {/* Modal: Add/Edit Auditor */}
-        {showAuditorModal && (
-          <ModalPortal>
-          <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 z-[70]">
-            <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-md w-full p-6 text-xs max-h-[90vh] overflow-y-auto">
-              <h3 className="text-base font-bold text-slate-900 dark:text-purple-50">
-                {editingAuditorEmail ? 'Edit Auditor' : 'Add Internal Auditor'}
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-1">
-                Register an auditor in the pool for automatic lead assignment and review workflows.
-              </p>
-              <form onSubmit={handleSaveAuditor} className="mt-4 space-y-3">
-                {auditorFormError && (
-                  <div role="alert" className="p-2.5 bg-rose-50/90 dark:bg-rose-500/15 border border-rose-200 rounded text-xs font-medium text-rose-800 dark:text-rose-200">
-                    {auditorFormError}
+        {showAuditorModal && (() => {
+          const auditorSections: FormSectionDef[] = [
+            {
+              id: 'details',
+              label: 'Auditor Details',
+              description: 'Enter the auditor full name, internal audit role, and corporate email address.',
+            },
+            {
+              id: 'expertise',
+              label: 'Expertise & Status',
+              description: 'Specify audit specialisations and active assignment availability.',
+            },
+            {
+              id: 'trail',
+              label: 'Record & Trail',
+              description: 'Review auditor profile details and master data audit metadata.',
+            },
+          ];
+          const currentActor = getCurrentAccountEmail();
+
+          return (
+            <SectionedModalForm
+              title={editingAuditorEmail ? 'Edit Auditor' : 'Add Internal Auditor'}
+              subtitle="Register an auditor in the pool for automatic lead assignment and review workflows."
+              sections={auditorSections}
+              currentStep={auditorModalStep}
+              onStepChange={(next) => {
+                if (next > auditorModalStep && !validateAuditorStep(auditorModalStep)) return;
+                setAuditorFormError(null);
+                setAuditorModalStep(next);
+              }}
+              onBeforeNext={(step) => validateAuditorStep(step)}
+              onClose={() => {
+                setAuditorFormError(null);
+                setShowAuditorModal(false);
+              }}
+              onSubmit={handleSaveAuditor}
+              submitLabel={editingAuditorEmail ? 'Update Auditor' : 'Save Auditor'}
+              allowQuickSave={Boolean(editingAuditorEmail)}
+              maxWidthClass="max-w-lg"
+              error={auditorFormError}
+            >
+              {auditorModalStep === 0 && (
+                <div className="space-y-3.5">
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Auditor Name *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={auditorFormName}
+                      onChange={(e) => {
+                        setAuditorFormName(e.target.value);
+                        setAuditorFormError(null);
+                      }}
+                      placeholder="e.g. S. Magsaysay"
+                      className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                    />
                   </div>
-                )}
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Auditor Name *
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Role / Position *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={auditorFormRole}
+                      onChange={(e) => setAuditorFormRole(e.target.value)}
+                      placeholder="e.g. Audit Division Head"
+                      className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Email Address *
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={auditorFormEmail}
+                      onChange={(e) => {
+                        setAuditorFormEmail(e.target.value);
+                        setAuditorFormError(null);
+                      }}
+                      placeholder="s.magsaysay@citysavings.com.ph"
+                      className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {auditorModalStep === 1 && (
+                <div className="space-y-3.5">
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Specialisations &amp; Expertise (Comma-separated)
+                    </label>
+                    <input
+                      type="text"
+                      value={auditorFormSkills}
+                      onChange={(e) => setAuditorFormSkills(e.target.value)}
+                      placeholder="e.g. Operations, Credit review, IT audit, Compliance"
+                      className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                    />
+                  </div>
+                  <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-purple-200 cursor-pointer pt-1">
+                    <input
+                      type="checkbox"
+                      checked={auditorFormIsActive}
+                      onChange={(e) => setAuditorFormIsActive(e.target.checked)}
+                      className="accent-[#492785]"
+                    />
+                    Active internal auditor (available for engagement assignments)
                   </label>
-                  <input
-                    type="text"
-                    required
-                    value={auditorFormName}
-                    onChange={(e) => {
-                      setAuditorFormName(e.target.value);
-                      setAuditorFormError(null);
-                    }}
-                    placeholder="e.g. S. Magsaysay"
-                    className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
-                  />
                 </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Role / Position *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={auditorFormRole}
-                    onChange={(e) => setAuditorFormRole(e.target.value)}
-                    placeholder="e.g. Audit Division Head"
-                    className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Email Address *
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    value={auditorFormEmail}
-                    onChange={(e) => {
-                      setAuditorFormEmail(e.target.value);
-                      setAuditorFormError(null);
-                    }}
-                    placeholder="s.magsaysay@citysavings.com.ph"
-                    className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Specialisations &amp; Expertise (Comma-separated)
-                  </label>
-                  <input
-                    type="text"
-                    value={auditorFormSkills}
-                    onChange={(e) => setAuditorFormSkills(e.target.value)}
-                    placeholder="e.g. Operations, Credit review, IT audit, Compliance"
-                    className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
-                  />
-                </div>
-                <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-purple-200">
-                  <input
-                    type="checkbox"
-                    checked={auditorFormIsActive}
-                    onChange={(e) => setAuditorFormIsActive(e.target.checked)}
-                    className="accent-[#492785]"
-                  />
-                  Active internal auditor
-                </label>
-                <div className="flex justify-end gap-2 pt-3 border-t border-slate-200/60 dark:border-purple-300/10 mt-4">
-                  <button
-                    type="button"
-                    onClick={() => setShowAuditorModal(false)}
-                    className="px-3.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md font-semibold text-slate-700 dark:text-purple-200 cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-4 py-1.5 bg-[#492785] hover:bg-[#3b1f6b] text-white rounded-md font-semibold cursor-pointer"
-                  >
-                    {editingAuditorEmail ? 'Update Auditor' : 'Save Auditor'}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-          </ModalPortal>
-        )}
+              )}
+
+              {auditorModalStep === 2 && (
+                <AuditTrailSection
+                  summaryItems={[
+                    { label: 'Auditor Name', value: auditorFormName.trim() || '—' },
+                    { label: 'Role / Position', value: auditorFormRole.trim() || '—' },
+                    { label: 'Email Address', value: auditorFormEmail.trim() || '—' },
+                    { label: 'Specialisations', value: auditorFormSkills.trim() || 'General Audit' },
+                    { label: 'Availability Status', value: auditorFormIsActive ? 'Active' : 'Inactive' },
+                  ]}
+                  trailItems={[
+                    { label: 'Record Action', value: editingAuditorEmail ? 'Update Auditor Profile' : 'Create Auditor Profile' },
+                    { label: 'Directory', value: 'Master Data · Internal Auditors Pool' },
+                    { label: 'Submitted By', value: currentActor },
+                    { label: 'Timestamp', value: 'Recorded upon submission' },
+                  ]}
+                />
+              )}
+            </SectionedModalForm>
+          );
+        })()}
 
         {/* Modal: Add/Edit Auditee Unit */}
-        {showAuditeeModal && (
-          <ModalPortal>
-          <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 z-[70]">
-            <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-md w-full p-6 text-xs max-h-[90vh] overflow-y-auto">
-              <h3 className="text-base font-bold text-slate-900 dark:text-purple-50">
-                {editingAuditeeId ? 'Edit Auditee Directory Unit' : 'Add Auditee Unit & Head'}
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-1">
-                Register a department, business unit, and unit head for audit notices and action plans.
-              </p>
-              <form onSubmit={handleSaveAuditee} className="mt-4 space-y-3">
-                {auditeeFormError && (
-                  <div role="alert" className="p-2.5 bg-rose-50/90 dark:bg-rose-500/15 border border-rose-200 rounded text-xs font-medium text-rose-800 dark:text-rose-200">
-                    {auditeeFormError}
+        {showAuditeeModal && (() => {
+          const auditeeSections: FormSectionDef[] = [
+            {
+              id: 'unit',
+              label: 'Unit & Head',
+              description: 'Select the department or business unit and specify its unit head and designation.',
+            },
+            {
+              id: 'contact',
+              label: 'Contact & Approver',
+              description: 'Set unit contact email, escalation approver for issue closures, and active status.',
+            },
+            {
+              id: 'trail',
+              label: 'Record & Trail',
+              description: 'Review auditee unit details and master data audit metadata.',
+            },
+          ];
+          const currentActor = getCurrentAccountEmail();
+
+          return (
+            <SectionedModalForm
+              title={editingAuditeeId ? 'Edit Auditee Directory Unit' : 'Add Auditee Unit & Head'}
+              subtitle="Register a department, business unit, and unit head for audit notices and action plans."
+              sections={auditeeSections}
+              currentStep={auditeeModalStep}
+              onStepChange={(next) => {
+                if (next > auditeeModalStep && !validateAuditeeStep(auditeeModalStep)) return;
+                setAuditeeFormError(null);
+                setAuditeeModalStep(next);
+              }}
+              onBeforeNext={(step) => validateAuditeeStep(step)}
+              onClose={() => {
+                setAuditeeFormError(null);
+                setShowAuditeeModal(false);
+              }}
+              onSubmit={handleSaveAuditee}
+              submitLabel={editingAuditeeId ? 'Update Unit' : 'Save Unit'}
+              allowQuickSave={Boolean(editingAuditeeId)}
+              maxWidthClass="max-w-lg"
+              error={auditeeFormError}
+            >
+              {auditeeModalStep === 0 && (
+                <div className="space-y-3.5">
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Department / Unit Name *
+                    </label>
+                    <select
+                      required
+                      value={auditeeFormUnit}
+                      onChange={(e) => {
+                        setAuditeeFormUnit(e.target.value);
+                        setAuditeeFormError(null);
+                      }}
+                      className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                    >
+                      <option value="" disabled>Select a department or unit</option>
+                      {[...new Set([...configurableLists.departments, ...auditeeDirectory.map((dir) => dir.unit)])]
+                        .sort((a, b) => a.localeCompare(b))
+                        .map((department) => (
+                          <option key={department} value={department}>{department}</option>
+                        ))}
+                    </select>
                   </div>
-                )}
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Department / Unit Name *
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Unit Head Full Name *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={auditeeFormHead}
+                      onChange={(e) => {
+                        setAuditeeFormHead(e.target.value);
+                        setAuditeeFormError(null);
+                      }}
+                      placeholder="e.g. M. Ocampo"
+                      className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Official Title / Designation
+                    </label>
+                    <input
+                      type="text"
+                      value={auditeeFormTitle}
+                      onChange={(e) => setAuditeeFormTitle(e.target.value)}
+                      placeholder="e.g. VP, Head of Digital Banking"
+                      className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {auditeeModalStep === 1 && (
+                <div className="space-y-3.5">
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Email Address
+                    </label>
+                    <input
+                      type="email"
+                      value={auditeeFormEmail}
+                      onChange={(e) => setAuditeeFormEmail(e.target.value)}
+                      placeholder="m.ocampo@citysavings.com.ph"
+                      className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Reports to (issue-closure approver)
+                    </label>
+                    <select
+                      value={auditeeFormReportsTo}
+                      onChange={(e) => setAuditeeFormReportsTo(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                    >
+                      <option value="">Select approver</option>
+                      {[...new Set(auditeeDirectory.map((dir) => dir.head).filter(Boolean))]
+                        .sort((a, b) => a.localeCompare(b))
+                        .map((head) => <option key={head} value={head}>{head}</option>)}
+                    </select>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-purple-200 cursor-pointer pt-1">
+                    <input
+                      type="checkbox"
+                      checked={auditeeFormIsActive}
+                      onChange={(e) => setAuditeeFormIsActive(e.target.checked)}
+                      className="accent-[#492785]"
+                    />
+                    Active auditee unit
                   </label>
-                  <select
-                    required
-                    value={auditeeFormUnit}
-                    onChange={(e) => {
-                      setAuditeeFormUnit(e.target.value);
-                      setAuditeeFormError(null);
-                    }}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
-                  >
-                    <option value="" disabled>Select a department or unit</option>
-                    {[...new Set([...configurableLists.departments, ...auditeeDirectory.map((dir) => dir.unit)])]
-                      .sort((a, b) => a.localeCompare(b))
-                      .map((department) => (
-                        <option key={department} value={department}>{department}</option>
-                      ))}
-                  </select>
                 </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Unit Head Full Name *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={auditeeFormHead}
-                    onChange={(e) => {
-                      setAuditeeFormHead(e.target.value);
-                      setAuditeeFormError(null);
-                    }}
-                    placeholder="e.g. M. Ocampo"
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Official Title / Designation
-                  </label>
-                  <input
-                    type="text"
-                    value={auditeeFormTitle}
-                    onChange={(e) => setAuditeeFormTitle(e.target.value)}
-                    placeholder="e.g. VP, Head of Digital Banking"
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Email Address
-                  </label>
-                  <input
-                    type="email"
-                    value={auditeeFormEmail}
-                    onChange={(e) => setAuditeeFormEmail(e.target.value)}
-                    placeholder="m.ocampo@citysavings.com.ph"
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Reports to (issue-closure approver)
-                  </label>
-                  <select
-                    value={auditeeFormReportsTo}
-                    onChange={(e) => setAuditeeFormReportsTo(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
-                  >
-                    <option value="">Select approver</option>
-                    {[...new Set(auditeeDirectory.map((dir) => dir.head).filter(Boolean))]
-                      .sort((a, b) => a.localeCompare(b))
-                      .map((head) => <option key={head} value={head}>{head}</option>)}
-                  </select>
-                </div>
-                <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-purple-200">
-                  <input
-                    type="checkbox"
-                    checked={auditeeFormIsActive}
-                    onChange={(e) => setAuditeeFormIsActive(e.target.checked)}
-                    className="accent-[#492785]"
-                  />
-                  Active auditee unit
-                </label>
-                <div className="flex justify-end gap-2 pt-3 border-t border-slate-200/60 dark:border-purple-300/10 mt-4">
-                  <button
-                    type="button"
-                    onClick={() => setShowAuditeeModal(false)}
-                    className="px-3.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md font-semibold text-slate-700 dark:text-purple-200 cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-4 py-1.5 bg-[#492785] hover:bg-[#3b1f6b] text-white rounded-md font-semibold cursor-pointer"
-                  >
-                    {editingAuditeeId ? 'Update Unit' : 'Save Unit'}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-          </ModalPortal>
-        )}
+              )}
+
+              {auditeeModalStep === 2 && (
+                <AuditTrailSection
+                  summaryItems={[
+                    { label: 'Department / Unit', value: auditeeFormUnit || '—' },
+                    { label: 'Unit Head', value: auditeeFormHead.trim() || '—' },
+                    { label: 'Designation', value: auditeeFormTitle.trim() || 'Unit Head' },
+                    { label: 'Email Address', value: auditeeFormEmail.trim() || 'auditee@citysavings.com.ph' },
+                    { label: 'Reports To', value: auditeeFormReportsTo || 'None specified' },
+                    { label: 'Unit Status', value: auditeeFormIsActive ? 'Active' : 'Inactive' },
+                  ]}
+                  trailItems={[
+                    { label: 'Record ID', value: editingAuditeeId || 'Auto-assigned (AD-XXX) on save' },
+                    { label: 'Directory', value: 'Master Data · Auditee Directory' },
+                    { label: 'Submitted By', value: currentActor },
+                    { label: 'Timestamp', value: 'Recorded upon submission' },
+                  ]}
+                />
+              )}
+            </SectionedModalForm>
+          );
+        })()}
       </div>
     );
   }
@@ -6478,13 +6789,16 @@ export const MasterDataSetupAccessView: React.FC<{
                   notifyAccess('error', 'LAC-1: User account creation is restricted to System Administrators.');
                   return;
                 }
-                setShowAddUserForm((v) => !v);
+                setNewUserNameError('');
+                setNewUserFormError('');
+                setAddUserModalStep(0);
+                setShowAddUserForm(true);
               }}
               className={`px-3.5 py-2 text-white text-xs font-semibold rounded-md cursor-pointer shrink-0 ${
                 accessActive && !isSystemAdmin ? 'bg-slate-400 hover:bg-slate-500' : 'bg-[#492785] hover:bg-[#3b1f6b]'
               }`}
             >
-              {showAddUserForm ? 'Cancel' : accessActive && !isSystemAdmin ? 'Add user account (Admin only)' : 'Add user account'}
+              {accessActive && !isSystemAdmin ? 'Add user account (Admin only)' : 'Add user account'}
             </button>
           </div>
         </div>
@@ -6503,138 +6817,215 @@ export const MasterDataSetupAccessView: React.FC<{
           </div>
         )}
 
-        {/* Add user form */}
-        {showAddUserForm && (
-          <div className="mt-4 p-4 bg-white/55 dark:bg-white/[0.04] border border-slate-200/85 dark:border-purple-300/15 rounded-lg space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="text-xs font-bold text-slate-900 dark:text-purple-50">New user account — IA-1 / IA-2 / PM-3 / PM-4</div>
-              <span className="text-[11px] text-slate-500 dark:text-purple-300/75">All fields with * are required</span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-purple-200 mb-1">Full name *</label>
-                <input type="text" autoComplete="off" value={newUserName}
-                  onChange={(e) => { setNewUserName(e.target.value); setNewUserFormError(''); }}
-                  placeholder="e.g. S. Magsaysay"
-                  className="w-full px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:ring-1 focus:ring-[#492785]" />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-purple-200 mb-1">Email / UPN * <span className="text-slate-400 dark:text-purple-300/55 font-normal">(becomes username)</span></label>
-                <input type="email" autoComplete="off" value={newUserEmail}
-                  onChange={(e) => { setNewUserEmail(e.target.value); setNewUserNameError(''); setNewUserFormError(''); }}
-                  placeholder="s.magsaysay@citysavings.com.ph"
-                  className={`w-full px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:ring-1 focus:ring-[#492785] ${newUserNameError ? 'border-red-400 bg-red-50/30' : 'border-slate-300/90 dark:border-purple-300/25'}`} />
-                {newUserNameError && <div className="text-xs text-red-700 dark:text-rose-300 mt-1 font-medium">{newUserNameError}</div>}
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-purple-200 mb-1">Employee number</label>
-                <input type="text" autoComplete="off" value={newUserEmployeeNo}
-                  onChange={(e) => { setNewUserEmployeeNo(e.target.value); setNewUserFormError(''); }}
-                  placeholder="EMP-XXX"
-                  className="w-full px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:ring-1 focus:ring-[#492785]" />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-purple-200 mb-1">Role</label>
-                <select value={newUserRole}
-                  onChange={(e) => { setNewUserRole(e.target.value); setNewUserFormError(''); }}
-                  className="w-full px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:ring-1 focus:ring-[#492785]">
-                  {roleDefinitions.map(({ name }) => (
-                    <option key={name} value={name}>{name}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-purple-200 mb-1">Scope</label>
-                <input type="text" autoComplete="off" value={newUserScope}
-                  onChange={(e) => { setNewUserScope(e.target.value); setNewUserFormError(''); }}
-                  placeholder="Assigned engagements"
-                  className="w-full px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:ring-1 focus:ring-[#492785]" />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-purple-200 mb-1">
-                  Initial password <span className="text-slate-400 dark:text-purple-300/55 font-normal">(PM-4: leave blank for auto-generated)</span>
-                </label>
-                <div className="relative">
-                  <input type={showNewUserPassword ? 'text' : 'password'} autoComplete="new-password"
-                    value={newUserPassword}
-                    onChange={(e) => { setNewUserPassword(e.target.value); setNewUserFormError(''); }}
-                    placeholder="Auto-generated if empty"
-                    className={`w-full px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border rounded-md text-xs text-slate-800 dark:text-purple-100 pr-10 focus:outline-none focus:ring-1 focus:ring-[#492785] ${newUserFormError && newUserPassword ? 'border-red-400' : 'border-slate-300/90 dark:border-purple-300/25'}`} />
-                  <button type="button" onClick={() => setShowNewUserPassword((p) => !p)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 dark:text-purple-300/55 hover:text-slate-700 cursor-pointer text-[11px]">
-                    {showNewUserPassword ? '🙈' : '👁️'}
-                  </button>
-                </div>
-                {!newUserPassword && (
-                  <p className="text-[10px] text-slate-500 dark:text-purple-300/75 mt-1">
-                    Tip: If left blank, a compliant 14-character temporary password will be auto-generated.
-                  </p>
-                )}
-                {newUserPassword && (() => {
-                  const isPriv = normalizeRole(newUserRole) === 'System administrator';
-                  const score = scorePasswordStrength(newUserPassword);
-                  const { valid } = validatePasswordStrength(newUserPassword, isPriv);
-                  const hasMinLen = newUserPassword.length >= (isPriv ? 12 : 8);
-                  const hasLetter = /[a-zA-Z]/.test(newUserPassword);
-                  const hasNumber = /[0-9]/.test(newUserPassword);
-                  const hasSpecial = /[^a-zA-Z0-9]/.test(newUserPassword);
+        {/* Modal: Add user account (Sectioned) */}
+        {showAddUserForm && (() => {
+          const addUserSections: FormSectionDef[] = [
+            {
+              id: 'identity',
+              label: 'Account Identity',
+              description: 'Enter the user full name, unique corporate email / UPN, and employee number.',
+            },
+            {
+              id: 'credentials',
+              label: 'Role & Credentials',
+              description: 'Assign the IA-1/IA-2 role, operational scope, and initial or temporary password.',
+            },
+            {
+              id: 'trail',
+              label: 'Record & Trail',
+              description: 'Confirm account details, initial security posture, and provisioning metadata.',
+            },
+          ];
+          const currentActor = getCurrentAccountEmail();
 
-                  return (
-                    <div className="mt-1.5 space-y-1">
-                      <div className="flex gap-0.5">
-                        {[0,1,2,3,4].map((i) => (
-                          <div key={i} className={`h-1 flex-1 rounded-full ${i <= score ? PASSWORD_STRENGTH_COLORS[score] : 'bg-slate-200'}`} />
+          return (
+            <SectionedModalForm
+              title="New User Account"
+              subtitle="Provision a system account with role-based access and password policy enforcement (IA-1 / IA-2 / PM-3)."
+              sections={addUserSections}
+              currentStep={addUserModalStep}
+              onStepChange={(next) => {
+                if (next > addUserModalStep && !validateAddUserStep(addUserModalStep)) return;
+                setNewUserFormError('');
+                setAddUserModalStep(next);
+              }}
+              onBeforeNext={(step) => validateAddUserStep(step)}
+              onClose={() => {
+                setShowAddUserForm(false);
+                setNewUserFormError('');
+                setNewUserNameError('');
+              }}
+              onSubmit={handleAddUser}
+              submitLabel="Create account"
+              maxWidthClass="max-w-xl"
+              error={newUserFormError || null}
+            >
+              {addUserModalStep === 0 && (
+                <div className="space-y-3.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Full name *
+                    </label>
+                    <input
+                      type="text"
+                      autoComplete="off"
+                      value={newUserName}
+                      onChange={(e) => { setNewUserName(e.target.value); setNewUserFormError(''); }}
+                      placeholder="e.g. S. Magsaysay"
+                      className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Email / UPN * <span className="text-slate-400 dark:text-purple-300/55 font-normal">(becomes username)</span>
+                    </label>
+                    <input
+                      type="email"
+                      autoComplete="off"
+                      value={newUserEmail}
+                      onChange={(e) => { setNewUserEmail(e.target.value); setNewUserNameError(''); setNewUserFormError(''); }}
+                      placeholder="s.magsaysay@citysavings.com.ph"
+                      className={`w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785] ${newUserNameError ? 'border-rose-400' : 'border-slate-300/90 dark:border-purple-300/25'}`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Employee number
+                    </label>
+                    <input
+                      type="text"
+                      autoComplete="off"
+                      value={newUserEmployeeNo}
+                      onChange={(e) => { setNewUserEmployeeNo(e.target.value); setNewUserFormError(''); }}
+                      placeholder="EMP-XXX"
+                      className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {addUserModalStep === 1 && (
+                <div className="space-y-3.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                        Role
+                      </label>
+                      <select
+                        value={newUserRole}
+                        onChange={(e) => { setNewUserRole(e.target.value); setNewUserFormError(''); }}
+                        className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                      >
+                        {roleDefinitions.map(({ name }) => (
+                          <option key={name} value={name}>{name}</option>
                         ))}
-                      </div>
-                      <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-purple-300/75">
-                        <span>PM-13: Strength — <strong>{PASSWORD_STRENGTH_LABELS[score]}</strong></span>
-                        <span className={valid ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-medium'}>
-                          {valid ? '✓ Policy met' : 'Policy requirement missing'}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] pt-0.5">
-                        <span className={hasMinLen ? 'text-emerald-700 font-medium' : 'text-slate-400'}>
-                          {hasMinLen ? '✓' : '•'} {isPriv ? '12+ chars' : '8+ chars'}
-                        </span>
-                        <span className={hasLetter ? 'text-emerald-700 font-medium' : 'text-slate-400'}>
-                          {hasLetter ? '✓' : '•'} Letters
-                        </span>
-                        <span className={hasNumber ? 'text-emerald-700 font-medium' : 'text-slate-400'}>
-                          {hasNumber ? '✓' : '•'} Numbers
-                        </span>
-                        <span className={hasSpecial ? 'text-emerald-700 font-medium' : 'text-red-600 font-bold'}>
-                          {hasSpecial ? '✓ Special symbol' : '✗ Symbol (!@#$%^&*)'}
-                        </span>
-                      </div>
+                      </select>
                     </div>
-                  );
-                })()}
-              </div>
-            </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                        Scope
+                      </label>
+                      <input
+                        type="text"
+                        autoComplete="off"
+                        value={newUserScope}
+                        onChange={(e) => { setNewUserScope(e.target.value); setNewUserFormError(''); }}
+                        placeholder="Assigned engagements"
+                        className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                      />
+                    </div>
+                  </div>
 
-            {/* Inline validation error display right above the button */}
-            {newUserFormError && (
-              <div className="p-3 bg-red-50/90 dark:bg-rose-500/15 border border-red-300 rounded-md text-xs text-red-900 dark:text-rose-100 font-medium flex items-start gap-2.5 shadow-2xs">
-                <span className="text-red-600 font-bold text-sm shrink-0 leading-none mt-0.5">⚠️</span>
-                <div className="flex-1">
-                  <div className="font-bold text-red-900 dark:text-rose-100 mb-0.5">Cannot create account</div>
-                  <div className="text-red-800 dark:text-rose-200 text-[11px] leading-relaxed">{newUserFormError}</div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Initial password <span className="text-slate-400 dark:text-purple-300/55 font-normal">(PM-4: leave blank for auto-generated)</span>
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showNewUserPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        value={newUserPassword}
+                        onChange={(e) => { setNewUserPassword(e.target.value); setNewUserFormError(''); }}
+                        placeholder="Auto-generated if empty"
+                        className={`w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border rounded-md text-xs text-slate-800 dark:text-purple-100 pr-10 focus:outline-none focus:border-[#492785] ${newUserFormError && newUserPassword ? 'border-rose-400' : 'border-slate-300/90 dark:border-purple-300/25'}`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowNewUserPassword((p) => !p)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 dark:text-purple-300/55 hover:text-slate-700 cursor-pointer text-[11px]"
+                      >
+                        {showNewUserPassword ? '🙈' : '👁️'}
+                      </button>
+                    </div>
+                    {!newUserPassword && (
+                      <p className="text-[10.5px] text-slate-500 dark:text-purple-300/75 mt-1">
+                        If left blank, a compliant 14-character temporary password will be auto-generated.
+                      </p>
+                    )}
+                    {newUserPassword && (() => {
+                      const isPriv = isSystemAdminRole(newUserRole) || normalizeRole(newUserRole) === 'System administrator';
+                      const score = scorePasswordStrength(newUserPassword);
+                      const { valid } = validatePasswordStrength(newUserPassword, isPriv);
+                      const hasMinLen = newUserPassword.length >= (isPriv ? 12 : 8);
+                      const hasLetter = /[a-zA-Z]/.test(newUserPassword);
+                      const hasNumber = /[0-9]/.test(newUserPassword);
+                      const hasSpecial = /[^a-zA-Z0-9]/.test(newUserPassword);
+
+                      return (
+                        <div className="mt-2 space-y-1">
+                          <div className="flex gap-0.5">
+                            {[0,1,2,3,4].map((i) => (
+                              <div key={i} className={`h-1 flex-1 rounded-full ${i <= score ? PASSWORD_STRENGTH_COLORS[score] : 'bg-slate-200 dark:bg-white/10'}`} />
+                            ))}
+                          </div>
+                          <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-purple-300/75">
+                            <span>PM-13: Strength — <strong>{PASSWORD_STRENGTH_LABELS[score]}</strong></span>
+                            <span className={valid ? 'text-emerald-700 dark:text-emerald-300 font-semibold' : 'text-amber-700 dark:text-amber-300 font-medium'}>
+                              {valid ? '✓ Policy met' : 'Policy requirement missing'}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] pt-0.5">
+                            <span className={hasMinLen ? 'text-emerald-700 dark:text-emerald-300 font-medium' : 'text-slate-400'}>
+                              {hasMinLen ? '✓' : '•'} {isPriv ? '12+ chars' : '8+ chars'}
+                            </span>
+                            <span className={hasLetter ? 'text-emerald-700 dark:text-emerald-300 font-medium' : 'text-slate-400'}>
+                              {hasLetter ? '✓' : '•'} Letters
+                            </span>
+                            <span className={hasNumber ? 'text-emerald-700 dark:text-emerald-300 font-medium' : 'text-slate-400'}>
+                              {hasNumber ? '✓' : '•'} Numbers
+                            </span>
+                            <span className={hasSpecial ? 'text-emerald-700 dark:text-emerald-300 font-medium' : 'text-rose-600 dark:text-rose-300 font-bold'}>
+                              {hasSpecial ? '✓ Special symbol' : '✗ Symbol (!@#$%^&*)'}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            <div className="flex items-center gap-3 pt-1">
-              <button type="button" onClick={handleAddUser}
-                className="px-4 py-2 bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold rounded-md cursor-pointer shadow-xs transition-colors">
-                Create account
-              </button>
-              <button type="button" onClick={() => { setShowAddUserForm(false); setNewUserFormError(''); }}
-                className="px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-100/60 dark:hover:bg-white/12 text-slate-700 dark:text-purple-200 border border-slate-300/90 dark:border-purple-300/25 text-xs font-medium rounded-md cursor-pointer">
-                Cancel
-              </button>
-            </div>
-          </div>
-        )}
+              {addUserModalStep === 2 && (
+                <AuditTrailSection
+                  summaryItems={[
+                    { label: 'Full Name', value: newUserName.trim() || '—' },
+                    { label: 'Email / UPN', value: newUserEmail.trim().toLowerCase() || '—' },
+                    { label: 'Employee Number', value: newUserEmployeeNo.trim() || 'Auto-generated on save' },
+                    { label: 'Assigned Role', value: newUserRole },
+                    { label: 'Operational Scope', value: newUserScope.trim() || 'Assigned engagements' },
+                    { label: 'Initial Credential', value: newUserPassword.trim() ? 'Custom policy-compliant password' : 'Auto-generated 14-char temporary password' },
+                  ]}
+                  trailItems={[
+                    { label: 'Provisioned By', value: currentActor },
+                    { label: 'Initial Account Status', value: 'Active (Password Change Required)' },
+                    { label: 'Date Granted', value: new Date().toISOString().slice(0, 10) },
+                  ]}
+                  note="Submitting creates the user profile, access registry record, and system login credentials."
+                />
+              )}
+            </SectionedModalForm>
+          );
+        })()}
 
         {/* Search & Filter Bar */}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 p-3 bg-white/55 dark:bg-white/[0.04] border border-slate-200/85 dark:border-purple-300/15 rounded-md">
@@ -6942,179 +7333,211 @@ export const MasterDataSetupAccessView: React.FC<{
         </div>
 
         {/* Modal: Edit Access Rights & Account Settings */}
-        {editingAccessUser && (
-          <ModalPortal>
-          <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 z-[70]">
-            <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-lg w-full p-6 text-xs max-h-[90vh] overflow-y-auto">
-              <div className="flex items-start justify-between">
-                <div>
-                  <h3 className="text-base font-bold text-slate-900 dark:text-purple-50">
-                    Edit Access Rights &amp; User Profile
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
-                    Configure role assignments, operational scope, MFA requirement, and account status.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setEditingAccessUser(null)}
-                  className="text-slate-400 dark:text-purple-300/55 hover:text-slate-600 text-sm font-bold cursor-pointer"
-                >
-                  ✕
-                </button>
-              </div>
+        {editingAccessUser && (() => {
+          const isReadOnly = accessActive && !isSystemAdmin;
+          const accessSections: FormSectionDef[] = [
+            {
+              id: 'identity',
+              label: 'Account Identity',
+              description: 'Review or update user full name, employee number, and corporate UPN email.',
+            },
+            {
+              id: 'security',
+              label: 'Role & Security',
+              description: 'Configure Internal Audit role authority, operational scope, MFA enforcement, and account status.',
+            },
+            {
+              id: 'trail',
+              label: 'Account Trail',
+              description: 'Inspect account grant date, last login activity, and modification history.',
+            },
+          ];
+          const currentActor = getCurrentAccountEmail();
 
-              <form onSubmit={handleSaveEditAccess} className="mt-4 space-y-3">
-                <div className="grid grid-cols-2 gap-3">
+          return (
+            <SectionedModalForm
+              title="Edit Access Rights & User Profile"
+              subtitle="Configure role assignments, operational scope, MFA requirement, and account status."
+              sections={accessSections}
+              currentStep={accessEditModalStep}
+              onStepChange={setAccessEditModalStep}
+              onClose={() => setEditingAccessUser(null)}
+              onSubmit={isReadOnly ? undefined : handleSaveEditAccess}
+              submitLabel="Save Changes"
+              cancelLabel={isReadOnly ? 'Close' : 'Cancel'}
+              allowQuickSave={!isReadOnly}
+              maxWidthClass="max-w-lg"
+            >
+              {isReadOnly && (
+                <div className="p-2.5 bg-amber-50/90 dark:bg-amber-500/15 border border-amber-200 rounded text-amber-900 dark:text-amber-200 text-xs font-medium">
+                  🔒 View-Only Mode (LAC-1): You are inspecting this user&apos;s access configuration. Modifying roles, credentials, or scopes requires System Administrator authority.
+                </div>
+              )}
+
+              {accessEditModalStep === 0 && (
+                <div className="space-y-3.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                        Full Name *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        disabled={isReadOnly}
+                        value={editFormName}
+                        onChange={(e) => setEditFormName(e.target.value)}
+                        className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785] disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                        Employee Number
+                      </label>
+                      <input
+                        type="text"
+                        disabled={isReadOnly}
+                        value={editFormEmpNo}
+                        onChange={(e) => setEditFormEmpNo(e.target.value)}
+                        className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785] disabled:opacity-60"
+                      />
+                    </div>
+                  </div>
+
                   <div>
                     <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                      Full Name *
+                      Email Address / Corporate UPN *
                     </label>
                     <input
-                      type="text"
+                      type="email"
                       required
-                      value={editFormName}
-                      onChange={(e) => setEditFormName(e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                      disabled={isReadOnly}
+                      value={editFormEmail}
+                      onChange={(e) => setEditFormEmail(e.target.value)}
+                      placeholder="e.g. christian.macahilig@citysavings.com.ph"
+                      className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785] disabled:opacity-60"
                     />
+                    <p className="text-[11px] text-slate-500 dark:text-purple-300/75 mt-1">
+                      Official corporate email address (e.g. @citysavings.com.ph or @citysaving.com.ph).
+                    </p>
                   </div>
+                </div>
+              )}
+
+              {accessEditModalStep === 1 && (
+                <div className="space-y-3.5">
                   <div>
                     <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                      Employee Number
+                      Internal Audit Role *
                     </label>
-                    <input
-                      type="text"
-                      value={editFormEmpNo}
-                      onChange={(e) => setEditFormEmpNo(e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Email Address / Corporate UPN *
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    value={editFormEmail}
-                    onChange={(e) => setEditFormEmail(e.target.value)}
-                    placeholder="e.g. christian.macahilig@citysavings.com.ph"
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
-                  />
-                  <p className="text-[11px] text-slate-500 dark:text-purple-300/75 mt-1">
-                    Official corporate email address (e.g. @citysavings.com.ph or @citysaving.com.ph).
-                  </p>
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Internal Audit Role *
-                  </label>
-                  <select
-                    value={editFormRole}
-                    onChange={(e) => setEditFormRole(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded text-xs text-slate-800 dark:text-purple-100 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl focus:outline-none focus:border-[#492785]"
-                  >
-                    {roleDefinitions.map(({ name }) => (
-                      <option key={name} value={name}>{name}</option>
-                    ))}
-                  </select>
-                  <p className="text-[11px] text-slate-500 dark:text-purple-300/75 mt-1">
-                    {editFormRole === 'Chief Audit Executive' && 'Full executive authority: Stage 02 memo sign-off, Tier 2 QA review, final report issuance, and issue closure.'}
-                    {editFormRole === 'Audit Division Head' && 'Review sign-off authority: independent quality review (Tier 1), report review, and issue verification.'}
-                    {(editFormRole === 'Audit Supervisor' || editFormRole === 'Supervising Auditor') && 'Fieldwork supervisory review authority: reviewer notes and engagement recommendation.'}
-                    {editFormRole === 'Independent Reviewer' && 'Independent quality review authority for working papers and findings.'}
-                    {editFormRole === 'Audit Committee Member' && 'Read-only oversight of audit plans, progress, and issues.'}
-                    {editFormRole === 'Executive Viewer' && 'Read-only access to executive audit summaries and plans.'}
-                    {editFormRole === 'Audit-in-Charge' && 'Engagement lead: prepare working papers, coordinate exit conferences, compile report drafts.'}
-                    {editFormRole === 'Assisting Auditor' && 'Audit fieldwork executor: prepare assigned working notes and execute audit test steps.'}
-                    {editFormRole === 'System administrator' && 'Platform setup, master data configuration, user access management, and security policy.'}
-                    {isAuditeeRole(editFormRole) && 'Business unit recipient: receive kickoff notices, review findings, and upload remediation evidence.'}
-                  </p>
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Operational Scope
-                  </label>
-                  <input
-                    type="text"
-                    value={editFormScope}
-                    onChange={(e) => setEditFormScope(e.target.value)}
-                    placeholder="e.g. Assigned engagements, Full access, IT operations"
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Account Status
-                  </label>
-                  <select
-                    value={editFormStatus}
-                    onChange={(e) => setEditFormStatus(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded text-xs text-slate-800 dark:text-purple-100 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl focus:outline-none focus:border-[#492785]"
-                  >
-                    <option value="Active">Active (Permitted to log in)</option>
-                    <option value="Suspended">Suspended (Access temporarily revoked)</option>
-                  </select>
-                </div>
-
-                <div className="pt-2 border-t border-slate-200/80 dark:border-purple-300/15 space-y-2">
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={editFormMfa}
-                      onChange={(e) => setEditFormMfa(e.target.checked)}
-                      className="rounded text-[#492785] dark:text-purple-300 focus:ring-[#492785]"
-                    />
-                    <span className="font-semibold text-slate-800 dark:text-purple-100 text-xs">
-                      Enforce Multi-Factor Authentication (MFA / 2FA)
-                    </span>
-                  </label>
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={editFormPrivileged}
-                      onChange={(e) => setEditFormPrivileged(e.target.checked)}
-                      className="rounded text-[#492785] dark:text-purple-300 focus:ring-[#492785]"
-                    />
-                    <span className="font-semibold text-slate-800 dark:text-purple-100 text-xs">
-                      IA-11 Privileged Account (Registers in OCISO Assessment Ledger)
-                    </span>
-                  </label>
-                </div>
-
-                {accessActive && !isSystemAdmin && (
-                  <div className="p-2.5 bg-amber-50/90 dark:bg-amber-500/15 border border-amber-200 rounded text-amber-900 dark:text-amber-200 text-xs font-medium">
-                    🔒 View-Only Mode (LAC-1): You are inspecting this user&apos;s access configuration. Modifying roles, credentials, or scopes requires System Administrator authority.
-                  </div>
-                )}
-
-                <div className="flex justify-end gap-2 pt-3 border-t border-slate-200/60 dark:border-purple-300/10 mt-4">
-                  <button
-                    type="button"
-                    onClick={() => setEditingAccessUser(null)}
-                    className="px-3.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md font-semibold text-slate-700 dark:text-purple-200 cursor-pointer hover:bg-purple-50/70 dark:hover:bg-white/10"
-                  >
-                    {accessActive && !isSystemAdmin ? 'Close' : 'Cancel'}
-                  </button>
-                  {(!accessActive || isSystemAdmin) && (
-                    <button
-                      type="submit"
-                      className="px-4 py-1.5 bg-[#492785] hover:bg-[#3b1f6b] text-white rounded-md font-semibold cursor-pointer"
+                    <select
+                      disabled={isReadOnly}
+                      value={editFormRole}
+                      onChange={(e) => setEditFormRole(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded text-xs text-slate-800 dark:text-purple-100 bg-white/90 dark:bg-[#24193E]/90 focus:outline-none focus:border-[#492785] disabled:opacity-60"
                     >
-                      Save Changes
-                    </button>
-                  )}
+                      {roleDefinitions.map(({ name }) => (
+                        <option key={name} value={name}>{name}</option>
+                      ))}
+                    </select>
+                    <p className="text-[11px] text-slate-500 dark:text-purple-300/75 mt-1">
+                      {editFormRole === 'Chief Audit Executive' && 'Full executive authority: Stage 02 memo sign-off, Tier 2 QA review, final report issuance, and issue closure.'}
+                      {editFormRole === 'Audit Division Head' && 'Review sign-off authority: independent quality review (Tier 1), report review, and issue verification.'}
+                      {(editFormRole === 'Audit Supervisor' || editFormRole === 'Supervising Auditor') && 'Fieldwork supervisory review authority: reviewer notes and engagement recommendation.'}
+                      {editFormRole === 'Independent Reviewer' && 'Independent quality review authority for working papers and findings.'}
+                      {editFormRole === 'Audit Committee Member' && 'Read-only oversight of audit plans, progress, and issues.'}
+                      {editFormRole === 'Executive Viewer' && 'Read-only access to executive audit summaries and plans.'}
+                      {editFormRole === 'Audit-in-Charge' && 'Engagement lead: prepare working papers, coordinate exit conferences, compile report drafts.'}
+                      {editFormRole === 'Assisting Auditor' && 'Audit fieldwork executor: prepare assigned working notes and execute audit test steps.'}
+                      {editFormRole === 'System administrator' && 'Platform setup, master data configuration, user access management, and security policy.'}
+                      {isAuditeeRole(editFormRole) && 'Business unit recipient: receive kickoff notices, review findings, and upload remediation evidence.'}
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                        Operational Scope
+                      </label>
+                      <input
+                        type="text"
+                        disabled={isReadOnly}
+                        value={editFormScope}
+                        onChange={(e) => setEditFormScope(e.target.value)}
+                        placeholder="e.g. Assigned engagements, Full access, IT operations"
+                        className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785] disabled:opacity-60"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                        Account Status
+                      </label>
+                      <select
+                        disabled={isReadOnly}
+                        value={editFormStatus}
+                        onChange={(e) => setEditFormStatus(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded text-xs text-slate-800 dark:text-purple-100 bg-white/90 dark:bg-[#24193E]/90 focus:outline-none focus:border-[#492785] disabled:opacity-60"
+                      >
+                        <option value="Active">Active (Permitted to log in)</option>
+                        <option value="Suspended">Suspended (Access temporarily revoked)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-200/80 dark:border-purple-300/15 space-y-2">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        disabled={isReadOnly}
+                        checked={editFormMfa}
+                        onChange={(e) => setEditFormMfa(e.target.checked)}
+                        className="rounded accent-[#492785]"
+                      />
+                      <span className="font-semibold text-slate-800 dark:text-purple-100 text-xs">
+                        Enforce Multi-Factor Authentication (MFA / 2FA)
+                      </span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        disabled={isReadOnly}
+                        checked={editFormPrivileged}
+                        onChange={(e) => setEditFormPrivileged(e.target.checked)}
+                        className="rounded accent-[#492785]"
+                      />
+                      <span className="font-semibold text-slate-800 dark:text-purple-100 text-xs">
+                        IA-11 Privileged Account (Registers in OCISO Assessment Ledger)
+                      </span>
+                    </label>
+                  </div>
                 </div>
-              </form>
-            </div>
-          </div>
-          </ModalPortal>
-        )}
+              )}
+
+              {accessEditModalStep === 2 && (
+                <AuditTrailSection
+                  summaryItems={[
+                    { label: 'Account ID', value: editingAccessUser.id || '—' },
+                    { label: 'Full Name', value: editFormName.trim() || '—' },
+                    { label: 'Assigned Role', value: editFormRole },
+                    { label: 'Operational Scope', value: editFormScope.trim() || '—' },
+                    { label: 'Account Status', value: editFormStatus },
+                    {
+                      label: 'Security Controls',
+                      value: `${editFormMfa ? 'MFA Enforced' : 'MFA Optional'} · ${editFormPrivileged ? 'IA-11 Privileged' : 'Standard'}`,
+                    },
+                  ]}
+                  trailItems={[
+                    { label: 'Date Granted', value: (editingAccessUser as any).dateGranted || '—' },
+                    { label: 'Last Login', value: (editingAccessUser as any).lastLoginDate || '—' },
+                    { label: 'Previous Last Modified', value: (editingAccessUser as any).lastModified || '—' },
+                    { label: 'Updating Account', value: currentActor },
+                  ]}
+                />
+              )}
+            </SectionedModalForm>
+          );
+        })()}
 
         {/* PM-10: Password reset token modal */}
         {resetTargetId && (

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ModalPortal } from './ModalPortal';
+import { AuditTrailSection, FormSectionDef, SectionedModalForm } from './SectionedModalForm';
 import {
   AuditEngagement,
   AuditFile,
@@ -18,6 +19,7 @@ import {
 import { fetchActiveMasterData } from '../utils/db';
 import { formatDateForDisplay, toDateInputValue } from '../utils/date';
 import { formatIdentifier, normalizeLegacyIdentifier } from '../utils/identifiers';
+import { getCurrentAccountEmail } from '../utils/auditMetadata';
 
 const DEFAULT_FINDING_SEVERITIES = ['Critical', 'High', 'Medium', 'Low'];
 const DEFAULT_FINDING_CATEGORIES = [
@@ -112,6 +114,8 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
 
   // Working notes sub-tab state
   const [showNewNoteModal, setShowNewNoteModal] = useState(false);
+  const [noteModalStep, setNoteModalStep] = useState(0);
+  const [noteFormError, setNoteFormError] = useState<string | null>(null);
   const [noteFilter, setNoteFilter] = useState<string>('All');
   const [noteTitle, setNoteTitle] = useState('');
   const [noteArea, setNoteArea] = useState('');
@@ -121,6 +125,8 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
 
   // Findings sub-tab state
   const [showNewFindingModal, setShowNewFindingModal] = useState(false);
+  const [findingModalStep, setFindingModalStep] = useState(0);
+  const [findingFormError, setFindingFormError] = useState<string | null>(null);
   const [fndTitle, setFndTitle] = useState('');
   const [fndSeverity, setFndSeverity] = useState('High');
   const [fndCategory, setFndCategory] = useState(DEFAULT_FINDING_CATEGORIES[0]);
@@ -551,14 +557,97 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
     notify(`${note.ref} updated to "${targetStatus}" by ${currentUser.name}.`);
   };
 
+  const workingNoteSections: FormSectionDef[] = [
+    {
+      id: 'details',
+      label: 'Workpaper Details',
+      description: 'Identify the working note title and the control area under review.',
+    },
+    {
+      id: 'testing',
+      label: 'Testing & Observations',
+      description: 'Document testing steps, observed evidence, and overall control conclusion.',
+    },
+    {
+      id: 'trail',
+      label: 'Authorship & Trail',
+      description: 'Review prepared workpaper summary and authorship metadata before saving.',
+    },
+  ];
+
+  const findingSections: FormSectionDef[] = [
+    {
+      id: 'classification',
+      label: 'Classification',
+      description: 'Specify finding title, severity rating, category, and linked working note.',
+    },
+    {
+      id: 'analysis',
+      label: 'Condition & Cause',
+      description: 'Record the observed condition, policy criteria, and underlying root cause.',
+    },
+    {
+      id: 'remediation',
+      label: 'Action Plan & Dates',
+      description: 'Document effect, recommendation, accountable action owner, and target remediation date.',
+    },
+    {
+      id: 'trail',
+      label: 'Review & Record Trail',
+      description: 'Confirm finding summary and authorship trail before raising the Stage 03 observation.',
+    },
+  ];
+
+  const handleNoteBeforeNext = (step: number): boolean => {
+    setNoteFormError(null);
+    if (step === 0 && (!sanitizeText(noteTitle, 160) || !sanitizeText(noteArea, 100))) {
+      setNoteFormError('Enter both Title and Control Area before continuing.');
+      return false;
+    }
+    if (step === 1 && (!sanitizeMultiline(noteProc, 1000) || !sanitizeMultiline(noteObservations, 1000))) {
+      setNoteFormError('Complete Testing Procedure and Notes / Observations before continuing.');
+      return false;
+    }
+    return true;
+  };
+
+  const handleFindingBeforeNext = (step: number): boolean => {
+    setFindingFormError(null);
+    if (step === 0) {
+      const linkedNote = eng.workingNotes.find((note) => note.ref === fndLinkedNote);
+      if (!sanitizeText(fndTitle, 180) || !linkedNote) {
+        setFindingFormError('Enter Finding Title and link a supporting Working Note before continuing.');
+        return false;
+      }
+    } else if (step === 1) {
+      if (!sanitizeMultiline(fndCondition, 800) || !sanitizeMultiline(fndCriteria, 600) || !sanitizeMultiline(fndCause, 600)) {
+        setFindingFormError('Complete Condition, Criteria, and Root Cause before continuing.');
+        return false;
+      }
+    } else if (step === 2) {
+      if (!sanitizeMultiline(fndEffect, 600) || !sanitizeMultiline(fndRecommendation, 800) || !sanitizeText(fndOwner, 100) || !sanitizeText(fndTargetDate, 40)) {
+        setFindingFormError('Complete Effect, Recommendation, Action Owner, and Target Remediation Date.');
+        return false;
+      }
+    }
+    return true;
+  };
+
   const handleCreateWorkingNote = (e: React.FormEvent) => {
     e.preventDefault();
+    setNoteFormError(null);
     const safeTitle = sanitizeText(noteTitle, 160);
     const safeArea = sanitizeText(noteArea, 100);
     const safeProcedure = sanitizeMultiline(noteProc, 1000);
     const safeObservations = sanitizeMultiline(noteObservations, 1000);
-    if (!safeTitle || !safeArea || !safeProcedure || !safeObservations) {
-      notify('Complete all required working note fields before saving.');
+    if (!safeTitle || !safeArea) {
+      setNoteModalStep(0);
+      setNoteFormError('Enter both Title and Control Area before saving.');
+      return;
+    }
+    if (!safeProcedure || !safeObservations) {
+      setNoteModalStep(1);
+      setNoteFormError('Complete Testing Procedure and Notes / Observations before saving.');
       return;
     }
     onAddWorkingNote(eng.id, safeTitle, safeArea, safeProcedure, safeObservations, noteConclusion);
@@ -567,12 +656,15 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
     setNoteProc('');
     setNoteObservations('');
     setNoteConclusion('Not concluded');
+    setNoteModalStep(0);
+    setNoteFormError(null);
     setShowNewNoteModal(false);
     notify(`Working note "${safeTitle}" created and submitted for review.`);
   };
 
   const handleCreateFinding = (e: React.FormEvent) => {
     e.preventDefault();
+    setFindingFormError(null);
     const safeTitle = sanitizeText(fndTitle, 180);
     const condition = sanitizeMultiline(fndCondition, 800);
     const criteria = sanitizeMultiline(fndCriteria, 600);
@@ -582,20 +674,19 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
     const owner = sanitizeText(fndOwner, 100);
     const targetDate = sanitizeText(fndTargetDate, 40);
     const linkedNote = eng.workingNotes.find((note) => note.ref === fndLinkedNote);
-    if (
-      !safeTitle ||
-      !findingSeverities.includes(fndSeverity) ||
-      !findingCategories.includes(fndCategory) ||
-      !condition ||
-      !criteria ||
-      !cause ||
-      !effect ||
-      !recommendation ||
-      !owner ||
-      !targetDate ||
-      !linkedNote
-    ) {
-      notify('Complete all required finding fields and select a valid supporting working note.');
+    if (!safeTitle || !findingSeverities.includes(fndSeverity) || !findingCategories.includes(fndCategory) || !linkedNote) {
+      setFindingModalStep(0);
+      setFindingFormError('Enter Finding Title, Severity, Category, and select a valid Linked Working Note.');
+      return;
+    }
+    if (!condition || !criteria || !cause) {
+      setFindingModalStep(1);
+      setFindingFormError('Complete Condition, Criteria, and Root Cause before saving.');
+      return;
+    }
+    if (!effect || !recommendation || !owner || !targetDate) {
+      setFindingModalStep(2);
+      setFindingFormError('Complete Effect, Recommendation, Action Owner, and Target Remediation Date.');
       return;
     }
     const nextIdx = eng.findings.length + 1;
@@ -625,6 +716,8 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
     setFndOwner('');
     setFndTargetDate('');
     setFndLinkedNote('');
+    setFindingModalStep(0);
+    setFindingFormError(null);
     setShowNewFindingModal(false);
     notify(`Finding ${newFinding.ref} added and linked to ${newFinding.linkedNoteRef}.`);
   };
@@ -1063,8 +1156,12 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
               </select>
               <button
                 type="button"
-                onClick={() => setShowNewNoteModal(true)}
-                className="px-3.5 py-2 bg-[#5A626A] hover:bg-slate-700 text-white text-xs font-semibold rounded-md cursor-pointer"
+                onClick={() => {
+                  setNoteModalStep(0);
+                  setNoteFormError(null);
+                  setShowNewNoteModal(true);
+                }}
+                className="px-3.5 py-2 bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold rounded-md cursor-pointer"
               >
                 New working note
               </button>
@@ -1144,6 +1241,8 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                           setFndLinkedNote(wn.ref);
                           setFndTitle(wn.title);
                           setFndCondition(wn.conclusion);
+                          setFindingModalStep(0);
+                          setFindingFormError(null);
                           setShowNewFindingModal(true);
                           onSelectSubTab('findings');
                         }}
@@ -1189,8 +1288,12 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setShowNewFindingModal(true)}
-                className="px-3.5 py-2 bg-[#5A626A] hover:bg-slate-700 text-white text-xs font-semibold rounded-md cursor-pointer"
+                onClick={() => {
+                  setFindingModalStep(0);
+                  setFindingFormError(null);
+                  setShowNewFindingModal(true);
+                }}
+                className="px-3.5 py-2 bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold rounded-md cursor-pointer"
               >
                 New finding
               </button>
@@ -2074,128 +2177,167 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
         </ModalPortal>
       )}
 
-      {/* Modal: New Working Note */}
+      {/* Modal: New Working Note (3-Page Sectioned Form) */}
       {showNewNoteModal && (
-        <ModalPortal>
-        <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 z-[70]">
-          <form onSubmit={handleCreateWorkingNote} className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-md w-full p-5 space-y-3 text-xs max-h-[90vh] overflow-y-auto">
-            <h3 className="text-base font-bold text-slate-900 dark:text-purple-50">Add Working Note</h3>
-            <div>
-              <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">Title</label>
-              <input
-                type="text"
-                required
-                maxLength={160}
-                value={noteTitle}
-                onChange={(e) => setNoteTitle(e.target.value)}
-                placeholder="e.g. Encryption key rotation verification"
-                className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                Control Area
-              </label>
-              <input
-                type="text"
-                required
-                maxLength={100}
-                value={noteArea}
-                onChange={(e) => setNoteArea(e.target.value)}
-                placeholder="e.g. Cryptographic Controls"
-                className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                Testing Procedure
-              </label>
-              <textarea
-                required
-                rows={3}
-                maxLength={1000}
-                value={noteProc}
-                onChange={(e) => setNoteProc(e.target.value)}
-                placeholder="Describe the test steps and sample selected."
-                className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">Notes / Observations</label>
-              <textarea
-                required
-                rows={3}
-                maxLength={1000}
-                value={noteObservations}
-                onChange={(e) => setNoteObservations(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">Conclusion</label>
-              <select
-                required
-                value={noteConclusion}
-                onChange={(e) => setNoteConclusion(e.target.value as WorkingNote['conclusion'])}
-                className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl"
-              >
-                <option value="Not concluded">Not concluded</option>
-                <option value="Satisfactory">Satisfactory</option>
-                <option value="Exception noted">Exception noted</option>
-              </select>
-            </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200/60 dark:border-purple-300/10">
-              <button
-                type="button"
-                onClick={() => setShowNewNoteModal(false)}
-                className="px-3 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md font-semibold cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-1.5 bg-[#492785] hover:bg-[#3b1f6b] text-white rounded-md font-semibold cursor-pointer"
-              >
-                Save note
-              </button>
-            </div>
-          </form>
-        </div>
-        </ModalPortal>
-      )}
-
-      {/* Modal: New Finding */}
-      {showNewFindingModal && (
-        <ModalPortal>
-        <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 z-[70]">
-          <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-lg w-full p-5 space-y-3 text-xs max-h-[90vh] overflow-y-auto">
-            <h3 className="text-base font-bold text-slate-900 dark:text-purple-50">
-              Draft New Audit Finding (Stage 03 Observation)
-            </h3>
-            <form onSubmit={handleCreateFinding} className="space-y-3">
+        <SectionedModalForm
+          title="Add Working Note"
+          subtitle={`${eng.ref} · ${eng.title}`}
+          sections={workingNoteSections}
+          currentStep={noteModalStep}
+          onStepChange={(step) => {
+            setNoteFormError(null);
+            setNoteModalStep(step);
+          }}
+          onBeforeNext={handleNoteBeforeNext}
+          onClose={() => {
+            setNoteFormError(null);
+            setShowNewNoteModal(false);
+          }}
+          onSubmit={handleCreateWorkingNote}
+          submitLabel="Save note"
+          maxWidthClass="max-w-lg"
+          error={noteFormError}
+        >
+          {noteModalStep === 0 && (
+            <div className="space-y-3.5">
               <div>
                 <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                  Finding Title
+                  Title *
                 </label>
                 <input
                   type="text"
-                  required
+                  maxLength={160}
+                  value={noteTitle}
+                  onChange={(e) => setNoteTitle(e.target.value)}
+                  placeholder="e.g. Encryption key rotation verification"
+                  className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                  Control Area *
+                </label>
+                <input
+                  type="text"
+                  maxLength={100}
+                  value={noteArea}
+                  onChange={(e) => setNoteArea(e.target.value)}
+                  placeholder="e.g. Cryptographic Controls"
+                  className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
+                />
+              </div>
+            </div>
+          )}
+
+          {noteModalStep === 1 && (
+            <div className="space-y-3.5">
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                  Testing Procedure *
+                </label>
+                <textarea
+                  rows={3}
+                  maxLength={1000}
+                  value={noteProc}
+                  onChange={(e) => setNoteProc(e.target.value)}
+                  placeholder="Describe the test steps and sample selected."
+                  className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                  Notes / Observations *
+                </label>
+                <textarea
+                  rows={3}
+                  maxLength={1000}
+                  value={noteObservations}
+                  onChange={(e) => setNoteObservations(e.target.value)}
+                  placeholder="Summarize walkthrough results, exceptions, or supporting artifacts."
+                  className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                  Conclusion *
+                </label>
+                <select
+                  value={noteConclusion}
+                  onChange={(e) => setNoteConclusion(e.target.value as WorkingNote['conclusion'])}
+                  className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 focus:outline-none focus:border-[#492785]"
+                >
+                  <option value="Not concluded">Not concluded</option>
+                  <option value="Satisfactory">Satisfactory</option>
+                  <option value="Exception noted">Exception noted</option>
+                </select>
+              </div>
+            </div>
+          )}
+
+          {noteModalStep === 2 && (
+            <AuditTrailSection
+              summaryTitle="Workpaper summary"
+              summaryItems={[
+                { label: 'Engagement', value: `${eng.ref} · ${eng.title}` },
+                { label: 'Workpaper Title', value: noteTitle.trim() || '—' },
+                { label: 'Control Area', value: noteArea.trim() || '—' },
+                { label: 'Conclusion', value: noteConclusion },
+              ]}
+              trailItems={[
+                { label: 'Prepared / Created By', value: `${currentUser.name} (${getCurrentAccountEmail()})` },
+                { label: 'Last Modified By', value: getCurrentAccountEmail() },
+                { label: 'Updated Date', value: 'Recorded upon save' },
+                { label: 'Review Status', value: 'Submitted for supervisory review' },
+              ]}
+            />
+          )}
+        </SectionedModalForm>
+      )}
+
+      {/* Modal: New Finding (4-Page Sectioned Form) */}
+      {showNewFindingModal && (
+        <SectionedModalForm
+          title="Draft New Audit Finding (Stage 03 Observation)"
+          subtitle={`${eng.ref} · ${eng.title}`}
+          sections={findingSections}
+          currentStep={findingModalStep}
+          onStepChange={(step) => {
+            setFindingFormError(null);
+            setFindingModalStep(step);
+          }}
+          onBeforeNext={handleFindingBeforeNext}
+          onClose={() => {
+            setFindingFormError(null);
+            setShowNewFindingModal(false);
+          }}
+          onSubmit={handleCreateFinding}
+          submitLabel="Save finding"
+          maxWidthClass="max-w-xl"
+          error={findingFormError}
+        >
+          {findingModalStep === 0 && (
+            <div className="space-y-3.5">
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                  Finding Title *
+                </label>
+                <input
+                  type="text"
                   value={fndTitle}
                   onChange={(e) => setFndTitle(e.target.value)}
                   placeholder="e.g. Lack of rate limiting on password reset endpoint"
-                  className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
+                  className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Severity Rating
+                    Severity Rating *
                   </label>
                   <select
-                    required
                     value={fndSeverity}
                     onChange={(e) => setFndSeverity(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl"
+                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 focus:outline-none focus:border-[#492785]"
                   >
                     {findingSeverities.map((severity) => (
                       <option key={severity} value={severity}>{severity}</option>
@@ -2203,12 +2345,13 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">Finding Category</label>
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                    Finding Category *
+                  </label>
                   <select
-                    required
                     value={fndCategory}
                     onChange={(e) => setFndCategory(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl"
+                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 focus:outline-none focus:border-[#492785]"
                   >
                     {findingCategories.map((category) => (
                       <option key={category} value={category}>{category}</option>
@@ -2218,13 +2361,12 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                  Linked Working Note
+                  Linked Working Note *
                 </label>
                 <select
-                  required
                   value={fndLinkedNote}
                   onChange={(e) => setFndLinkedNote(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl font-mono-tabular"
+                  className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 font-mono-tabular focus:outline-none focus:border-[#492785]"
                 >
                   <option value="">Select supporting working note</option>
                   {eng.workingNotes.map((note) => (
@@ -2232,119 +2374,132 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                   ))}
                 </select>
               </div>
+            </div>
+          )}
+
+          {findingModalStep === 1 && (
+            <div className="space-y-3.5">
               <div>
                 <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                  Condition (Observation)
+                  Condition (Observation) *
                 </label>
                 <textarea
-                  required
-                  rows={2}
+                  rows={3}
                   maxLength={800}
                   value={fndCondition}
                   onChange={(e) => setFndCondition(e.target.value)}
-                  className="w-full px-3 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
+                  placeholder="Describe the control gap or exception identified during testing."
+                  className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Criteria (Policy / Standard)
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={600}
-                    value={fndCriteria}
-                    onChange={(e) => setFndCriteria(e.target.value)}
-                    placeholder="e.g. BSP Circular 982 / InfoSec §4.1"
-                    className="w-full px-3 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Root Cause
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={600}
-                    value={fndCause}
-                    onChange={(e) => setFndCause(e.target.value)}
-                    placeholder="e.g. Missing gateway policy check"
-                    className="w-full px-3 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
-                  />
-                </div>
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                  Criteria (Policy / Standard) *
+                </label>
+                <input
+                  type="text"
+                  maxLength={600}
+                  value={fndCriteria}
+                  onChange={(e) => setFndCriteria(e.target.value)}
+                  placeholder="e.g. BSP Circular 982 / InfoSec §4.1"
+                  className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
+                />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">Effect</label>
+                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                  Root Cause *
+                </label>
+                <input
+                  type="text"
+                  maxLength={600}
+                  value={fndCause}
+                  onChange={(e) => setFndCause(e.target.value)}
+                  placeholder="e.g. Missing gateway policy check"
+                  className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
+                />
+              </div>
+            </div>
+          )}
+
+          {findingModalStep === 2 && (
+            <div className="space-y-3.5">
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                  Effect *
+                </label>
                 <textarea
-                  required
                   rows={2}
                   maxLength={600}
                   value={fndEffect}
                   onChange={(e) => setFndEffect(e.target.value)}
-                  className="w-full px-3 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
+                  placeholder="Describe the risk exposure or business impact."
+                  className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
                 />
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                  Recommendation
+                  Recommendation *
                 </label>
                 <textarea
-                  required
                   rows={2}
                   maxLength={800}
                   value={fndRecommendation}
                   onChange={(e) => setFndRecommendation(e.target.value)}
-                  className="w-full px-3 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
+                  placeholder="State the agreed corrective action for management."
+                  className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Action Owner
+                    Action Owner *
                   </label>
                   <input
                     type="text"
-                    required
                     maxLength={100}
                     value={fndOwner}
                     onChange={(e) => setFndOwner(e.target.value)}
-                    className="w-full px-3 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
+                    placeholder="e.g. E. Navarro (IT)"
+                    className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
                   />
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Target Remediation Date
+                    Target Remediation Date *
                   </label>
                   <input
                     type="date"
-                    required
                     value={fndTargetDate}
                     onChange={(e) => setFndTargetDate(e.target.value)}
-                    className="w-full px-3 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl"
+                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 focus:outline-none focus:border-[#492785]"
                   />
                 </div>
               </div>
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200/60 dark:border-purple-300/10">
-                <button
-                  type="button"
-                  onClick={() => setShowNewFindingModal(false)}
-                  className="px-3.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md font-semibold text-slate-700 dark:text-purple-200 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-1.5 bg-[#542D84] text-white rounded-md font-semibold cursor-pointer"
-                >
-                  Save finding
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-        </ModalPortal>
+            </div>
+          )}
+
+          {findingModalStep === 3 && (
+            <AuditTrailSection
+              summaryTitle="Finding summary"
+              summaryItems={[
+                { label: 'Finding Title', value: fndTitle.trim() || '—' },
+                { label: 'Severity & Category', value: `${fndSeverity} · ${fndCategory}` },
+                { label: 'Linked Working Note', value: fndLinkedNote || '—' },
+                {
+                  label: 'Action Owner & Target Date',
+                  value: `${fndOwner.trim() || '—'} · ${fndTargetDate ? formatDateForDisplay(fndTargetDate) : '—'}`,
+                },
+              ]}
+              trailItems={[
+                { label: 'Engagement', value: eng.ref },
+                { label: 'Created By', value: `${currentUser.name} (${getCurrentAccountEmail()})` },
+                { label: 'Last Modified By', value: getCurrentAccountEmail() },
+                { label: 'Last Modified Date', value: 'Recorded upon save' },
+                { label: 'Initial Status', value: 'Open (Stage 03 Observation)' },
+              ]}
+            />
+          )}
+        </SectionedModalForm>
       )}
 
       {/* Modal: Engagement Cockpit & 9-Milestone Timeline Process Flow */}

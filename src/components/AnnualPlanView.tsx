@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ModalPortal } from './ModalPortal';
+import { AuditTrailSection, FormSectionDef, SectionedModalForm } from './SectionedModalForm';
 import { nextUniqueYearIdentifier, normalizeYearIdentifier } from '../utils/identifiers';
 import { formatAuditDate, getCurrentAccountEmail } from '../utils/auditMetadata';
 import { AuditDivisionRiskScale, AuditEngagement, AuditRiskLevel, UniverseEntity, UserProfile } from '../data/auditData';
@@ -46,6 +47,8 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('All');
   const [showNewModal, setShowNewModal] = useState<boolean>(false);
+  const [newModalStep, setNewModalStep] = useState<number>(0);
+  const [newModalError, setNewModalError] = useState<string | null>(null);
   const [showPlanDocModal, setShowPlanDocModal] = useState<boolean>(false);
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
 
@@ -168,33 +171,77 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
 
   const displayedEngagements = filteredEngagements;
 
+  const newAuditSections: FormSectionDef[] = [
+    {
+      id: 'details',
+      label: 'Engagement Details',
+      description: 'Define the audit title, classification, auditable entity, and owning audit division.',
+    },
+    {
+      id: 'team',
+      label: 'Team & Notification',
+      description: 'Assign engagement lead, reviewers, and notification addressees.',
+    },
+    {
+      id: 'scope',
+      label: 'Risk, Hours & Scope',
+      description: 'Score inherent risk, allocate budgeted hours, and define audit objectives, scope, and criteria.',
+    },
+    {
+      id: 'schedule',
+      label: 'Dates & Record Trail',
+      description: 'Set planned start and end dates and review the creation audit trail before saving.',
+    },
+  ];
+
+  const handleNewModalBeforeNext = (step: number): boolean => {
+    setNewModalError(null);
+    if (step === 0) {
+      if (!newTitle.trim() || !newEntityId || !newAuditDivisionId) {
+        setNewModalError('Complete Audit Title, Audit Universe Entity, and Audit Division before continuing.');
+        return false;
+      }
+    } else if (step === 1) {
+      if (!newLead || !newHeadReviewer || !newIndependentReviewer || !newAddresseeName.trim() || !newAddresseeTitle.trim()) {
+        setNewModalError('Select Engagement Lead, Reviewers, and complete Notification Addressee details.');
+        return false;
+      }
+    } else if (step === 2) {
+      const hours = Number(newBudgetedHours);
+      if (!Number.isFinite(hours) || hours <= 0 || !newObjectives.trim() || !newScope.trim() || !newCriteria.trim()) {
+        setNewModalError('Enter valid Budgeted Hours (> 0) and complete Objectives, Scope, and Criteria.');
+        return false;
+      }
+    }
+    return true;
+  };
+
   const handleCreateAudit = (e: React.FormEvent) => {
     e.preventDefault();
+    setNewModalError(null);
     const selectedEntity = universe.find((entity) => entity.id === newEntityId);
     const startTime = Date.parse(`${newStart}T00:00:00Z`);
     const endTime = Date.parse(`${newEnd}T00:00:00Z`);
     const budgetedHours = Number(newBudgetedHours);
-    if (
-      !newTitle.trim() ||
-      !selectedEntity ||
-      !newAuditDivisionId ||
-      !newLead ||
-      !newHeadReviewer ||
-      !newIndependentReviewer ||
-      !newStart ||
-      !newEnd ||
-      !Number.isFinite(startTime) ||
-      !Number.isFinite(endTime) ||
-      endTime < startTime ||
-      !Number.isFinite(budgetedHours) ||
-      budgetedHours <= 0 ||
-      !newObjectives.trim() ||
-      !newScope.trim() ||
-      !newCriteria.trim() ||
-      !newAddresseeName.trim() ||
-      !newAddresseeTitle.trim()
-    ) {
-      setBannerMessage('Complete all required planning fields, select an Audit Universe entity, and use valid dates and budget hours.');
+
+    if (!newTitle.trim() || !selectedEntity || !newAuditDivisionId) {
+      setNewModalStep(0);
+      setNewModalError('Complete Audit Title, Audit Universe Entity, and Audit Division before creating.');
+      return;
+    }
+    if (!newLead || !newHeadReviewer || !newIndependentReviewer || !newAddresseeName.trim() || !newAddresseeTitle.trim()) {
+      setNewModalStep(1);
+      setNewModalError('Assign Engagement Lead, Reviewers, and Notification Addressee details.');
+      return;
+    }
+    if (!Number.isFinite(budgetedHours) || budgetedHours <= 0 || !newObjectives.trim() || !newScope.trim() || !newCriteria.trim()) {
+      setNewModalStep(2);
+      setNewModalError('Enter valid Budgeted Hours and complete Objectives, Scope, and Criteria.');
+      return;
+    }
+    if (!newStart || !newEnd || !Number.isFinite(startTime) || !Number.isFinite(endTime) || endTime < startTime) {
+      setNewModalStep(3);
+      setNewModalError('Provide valid Start Date and End Date (End Date must be on or after Start Date).');
       return;
     }
     const score = newLikelihood * newImpact;
@@ -275,6 +322,8 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
     setNewAddresseeTitle('');
     setNewCopyFurnished('');
     setNewBudgetedHours('');
+    setNewModalStep(0);
+    setNewModalError(null);
     setShowNewModal(false);
     setBannerMessage(`Added ${created.ref} (${created.title}) to Annual Plan ${selectedYear}.`);
   };
@@ -322,7 +371,11 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setShowNewModal(true)}
+            onClick={() => {
+              setNewModalStep(0);
+              setNewModalError(null);
+              setShowNewModal(true);
+            }}
             className="px-4 py-2 bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap"
           >
             New audit
@@ -516,7 +569,11 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
                         <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-1 mb-4">The audit database is fresh and ready for testing. Click &ldquo;New audit&rdquo; to plan an audit or &ldquo;Draft from universe&rdquo; to generate engagements from registered entities.</p>
                         <button
                           type="button"
-                          onClick={() => setShowNewModal(true)}
+                          onClick={() => {
+                            setNewModalStep(0);
+                            setNewModalError(null);
+                            setShowNewModal(true);
+                          }}
                           className="px-3.5 py-2 bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold rounded-md transition-colors cursor-pointer"
                         >
                           + Plan First Audit
@@ -533,41 +590,50 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
         </table>
       </div>
 
-      {/* Modal: New Audit */}
+      {/* Modal: New Audit (4-Page Sectioned Form) */}
       {showNewModal && (
-        <ModalPortal>
-        <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 z-[70]">
-          <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-2xl w-full p-5 max-h-[90vh] overflow-y-auto">
-            <h3 className="text-base font-bold text-slate-900 dark:text-purple-50">
-              Schedule New Audit Engagement
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
-              Adds a new risk-scored audit engagement to Annual Plan {selectedYear} (Stage 01).
-            </p>
-            <form onSubmit={handleCreateAudit} className="mt-4 space-y-3 text-xs">
+        <SectionedModalForm
+          title="Schedule New Audit Engagement"
+          subtitle={`Adds a new risk-scored audit engagement to Annual Plan ${selectedYear} (Stage 01).`}
+          sections={newAuditSections}
+          currentStep={newModalStep}
+          onStepChange={(step) => {
+            setNewModalError(null);
+            setNewModalStep(step);
+          }}
+          onBeforeNext={handleNewModalBeforeNext}
+          onClose={() => {
+            setNewModalError(null);
+            setShowNewModal(false);
+          }}
+          onSubmit={handleCreateAudit}
+          submitLabel="Create engagement"
+          maxWidthClass="max-w-2xl"
+          error={newModalError}
+        >
+          {newModalStep === 0 && (
+            <div className="space-y-3.5">
               <div>
                 <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                  Audit Title
+                  Audit Title *
                 </label>
                 <input
                   type="text"
-                  required
                   value={newTitle}
                   onChange={(e) => setNewTitle(e.target.value)}
                   placeholder="e.g. Bancassurance Fee Reconciliation Audit"
                   className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
                 />
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Audit Type
+                    Audit Type *
                   </label>
                   <select
-                    required
                     value={newCategory}
                     onChange={(e) => setNewCategory(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl"
+                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 focus:outline-none focus:border-[#492785]"
                   >
                     {auditTypes.map((type) => (
                       <option key={type} value={type}>{type}</option>
@@ -576,33 +642,12 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Engagement Lead
+                    Audit Status *
                   </label>
                   <select
-                    required
-                    value={newLead}
-                    onChange={(e) => setNewLead(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl"
-                  >
-                    <option value="">Select an engagement lead</option>
-                    {userProfiles
-                      .filter((u) => u.accountStatus !== 'Inactive' && u.accountStatus !== 'Deactivated')
-                      .map((u) => (
-                        <option key={u.id} value={u.name}>
-                          {u.name}
-                        </option>
-                      ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Audit Status
-                  </label>
-                  <select
-                    required
                     value={newStatus}
                     onChange={(e) => setNewStatus(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl"
+                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 focus:outline-none focus:border-[#492785]"
                   >
                     {auditStatuses.map((status) => (
                       <option key={status} value={status}>{status}</option>
@@ -610,16 +655,69 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
                   </select>
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                  Audit Universe Entity *
+                </label>
+                <select
+                  value={newEntityId}
+                  onChange={(e) => setNewEntityId(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 focus:outline-none focus:border-[#492785]"
+                >
+                  <option value="">Select an audited entity</option>
+                  {universe.map((entity) => (
+                    <option key={entity.id} value={entity.id}>{entity.code} · {entity.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                  Audit Division *
+                </label>
+                <select
+                  value={newAuditDivisionId}
+                  onChange={(e) => setNewAuditDivisionId(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 focus:outline-none focus:border-[#492785]"
+                >
+                  <option value="">Select audit division</option>
+                  {auditDivisionRiskScales.map((scale) => (
+                    <option key={scale.id} value={scale.id}>{scale.name}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
+
+          {newModalStep === 1 && (
+            <div className="space-y-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">Head Reviewer</label>
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                    Engagement Lead *
+                  </label>
                   <select
-                    required
+                    value={newLead}
+                    onChange={(e) => setNewLead(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 focus:outline-none focus:border-[#492785]"
+                  >
+                    <option value="">Select lead</option>
+                    {userProfiles
+                      .filter((u) => u.accountStatus !== 'Inactive' && u.accountStatus !== 'Deactivated')
+                      .map((u) => (
+                        <option key={u.id} value={u.name}>{u.name}</option>
+                      ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                    Head Reviewer *
+                  </label>
+                  <select
                     value={newHeadReviewer}
                     onChange={(e) => setNewHeadReviewer(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl"
+                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 focus:outline-none focus:border-[#492785]"
                   >
-                    <option value="">Select a head reviewer</option>
+                    <option value="">Select head reviewer</option>
                     {userProfiles
                       .filter(
                         (profile) =>
@@ -633,12 +731,13 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">Independent Reviewer</label>
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                    Independent Reviewer *
+                  </label>
                   <select
-                    required
                     value={newIndependentReviewer}
                     onChange={(e) => setNewIndependentReviewer(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl"
+                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 focus:outline-none focus:border-[#492785]"
                   >
                     <option value="Not needed">Not needed</option>
                     {userProfiles
@@ -654,194 +753,203 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
                   </select>
                 </div>
               </div>
-              <div>
-                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                  Audit Universe Entity
-                </label>
-                <select
-                  required
-                  value={newEntityId}
-                  onChange={(e) => setNewEntityId(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl"
-                >
-                  <option value="">Select an audited entity</option>
-                  {universe.map((entity) => (
-                    <option key={entity.id} value={entity.id}>{entity.code} · {entity.name}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                  Audit Division
-                </label>
-                <select
-                  required
-                  value={newAuditDivisionId}
-                  onChange={(e) => setNewAuditDivisionId(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl"
-                >
-                  <option value="">Select audit division</option>
-                  {auditDivisionRiskScales.map((scale) => (
-                    <option key={scale.id} value={scale.id}>{scale.name}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Likelihood (1–5)
+                    Notification Addressee *
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={160}
+                    value={newAddresseeName}
+                    onChange={(e) => setNewAddresseeName(e.target.value)}
+                    placeholder="e.g. M. Ocampo"
+                    className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                    Addressee Title *
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={160}
+                    value={newAddresseeTitle}
+                    onChange={(e) => setNewAddresseeTitle(e.target.value)}
+                    placeholder="e.g. VP, Head of Digital Banking"
+                    className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                  Copy Furnished
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={1000}
+                  value={newCopyFurnished}
+                  onChange={(e) => setNewCopyFurnished(e.target.value)}
+                  placeholder="Optional recipients to receive copies of the engagement notice"
+                  className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
+                />
+              </div>
+            </div>
+          )}
+
+          {newModalStep === 2 && (
+            <div className="space-y-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                    Likelihood (1–5) *
                   </label>
                   <input
                     type="number"
-                    required
                     min={1}
                     max={5}
                     value={newLikelihood}
                     onChange={(e) => setNewLikelihood(Number(e.target.value))}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
+                    className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md tabular-nums focus:outline-none focus:border-[#492785]"
                   />
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Impact (1–5)
+                    Impact (1–5) *
                   </label>
                   <input
                     type="number"
-                    required
                     min={1}
                     max={5}
                     value={newImpact}
                     onChange={(e) => setNewImpact(Number(e.target.value))}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
+                    className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md tabular-nums focus:outline-none focus:border-[#492785]"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">Budgeted Hours</label>
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                    Budgeted Hours *
+                  </label>
                   <input
                     type="number"
-                    required
                     min={1}
                     step={1}
                     value={newBudgetedHours}
                     onChange={(e) => setNewBudgetedHours(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
+                    placeholder="e.g. 160"
+                    className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md tabular-nums focus:outline-none focus:border-[#492785]"
                   />
                 </div>
+              </div>
+              <div className="px-3 py-2 rounded-lg bg-purple-50/75 dark:bg-purple-500/10 border border-purple-200/80 dark:border-purple-300/20 flex items-center justify-between text-xs">
+                <span className="font-semibold text-[#492785] dark:text-purple-300">
+                  Computed Inherent Risk Score
+                </span>
+                <span className="font-bold tabular-nums text-slate-900 dark:text-purple-50">
+                  {newLikelihood} × {newImpact} = {newLikelihood * newImpact} ({getAuditRiskLevel(newLikelihood * newImpact, newAuditDivisionId, auditDivisionRiskScales)})
+                </span>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                  Objectives *
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={2000}
+                  value={newObjectives}
+                  onChange={(e) => setNewObjectives(e.target.value)}
+                  placeholder="Describe the primary assurance objectives for this engagement"
+                  className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">Objectives</label>
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                    Scope *
+                  </label>
                   <textarea
-                    required
-                    rows={2}
-                    maxLength={2000}
-                    value={newObjectives}
-                    onChange={(e) => setNewObjectives(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">Scope</label>
-                  <textarea
-                    required
                     rows={2}
                     maxLength={2000}
                     value={newScope}
                     onChange={(e) => setNewScope(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
+                    placeholder="In-scope systems, periods, or locations"
+                    className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">Criteria</label>
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                    Criteria *
+                  </label>
                   <textarea
-                    required
                     rows={2}
                     maxLength={2000}
                     value={newCriteria}
                     onChange={(e) => setNewCriteria(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">Notification Addressee</label>
-                    <input
-                      type="text"
-                      required
-                      maxLength={160}
-                      value={newAddresseeName}
-                      onChange={(e) => setNewAddresseeName(e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">Addressee Title</label>
-                    <input
-                      type="text"
-                      required
-                      maxLength={160}
-                      value={newAddresseeTitle}
-                      onChange={(e) => setNewAddresseeTitle(e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">Copy Furnished</label>
-                  <textarea
-                    rows={2}
-                    maxLength={1000}
-                    value={newCopyFurnished}
-                    onChange={(e) => setNewCopyFurnished(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
+                    placeholder="Applicable BSP circulars, policies, or standards"
+                    className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
                   />
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-3">
+            </div>
+          )}
+
+          {newModalStep === 3 && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Start Date
+                    Start Date *
                   </label>
                   <input
                     type="date"
-                    required
                     max={newEnd || undefined}
                     value={newStart}
                     onChange={(e) => setNewStart(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl"
+                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 focus:outline-none focus:border-[#492785]"
                   />
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    End Date
+                    End Date *
                   </label>
                   <input
                     type="date"
-                    required
                     min={newStart || undefined}
                     value={newEnd}
                     onChange={(e) => setNewEnd(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl"
+                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 focus:outline-none focus:border-[#492785]"
                   />
                 </div>
               </div>
-              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200/60 dark:border-purple-300/10">
-                <button
-                  type="button"
-                  onClick={() => setShowNewModal(false)}
-                  className="px-3.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md font-semibold text-slate-700 dark:text-purple-200 hover:bg-purple-50/70 dark:hover:bg-white/10 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-1.5 bg-[#492785] hover:bg-[#3b1f6b] text-white rounded-md font-semibold cursor-pointer"
-                >
-                  Create engagement
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-        </ModalPortal>
+
+              <AuditTrailSection
+                summaryTitle="Engagement summary"
+                summaryItems={[
+                  { label: 'Audit Title', value: newTitle.trim() || '—' },
+                  {
+                    label: 'Entity',
+                    value: universe.find((e) => e.id === newEntityId)?.name || '—',
+                  },
+                  {
+                    label: 'Lead / Head Reviewer',
+                    value: [newLead, newHeadReviewer].filter(Boolean).join(' · ') || '—',
+                  },
+                  {
+                    label: 'Risk & Hours',
+                    value: `${newLikelihood * newImpact} (${getAuditRiskLevel(newLikelihood * newImpact, newAuditDivisionId, auditDivisionRiskScales)}) · ${newBudgetedHours || 0} hrs`,
+                  },
+                ]}
+                trailItems={[
+                  { label: 'Plan Year', value: selectedYear },
+                  { label: 'Lifecycle Stage', value: 'Stage 01 · Planning & Risk Assessment' },
+                  { label: 'Created By', value: getCurrentAccountEmail() },
+                  { label: 'Last Modified By', value: getCurrentAccountEmail() },
+                  { label: 'Last Modified Date', value: 'Recorded upon creation' },
+                ]}
+              />
+            </div>
+          )}
+        </SectionedModalForm>
       )}
 
       {/* Modal: Plan Document */}
