@@ -4,6 +4,7 @@ export const APP_ROLES = [
   'System administrator',
   'Chief Audit Executive',
   'Audit Division Head',
+  'Supervising Auditor',
   'Audit Supervisor',
   'Independent Reviewer',
   'Audit-in-Charge',
@@ -41,9 +42,9 @@ export const DEFAULT_ROLE_DEFINITIONS: AppRoleDefinition[] = [
   { name: 'System administrator', accessRole: 'System administrator' },
   { name: 'Chief Audit Executive', accessRole: 'Chief Audit Executive' },
   { name: 'Audit Division Head', accessRole: 'Audit Division Head' },
-  { name: 'Audit Manager', accessRole: 'Audit Division Head' },
+  { name: 'Supervising Auditor', accessRole: 'Audit Supervisor' },
   { name: 'Audit-in-Charge', accessRole: 'Audit-in-Charge' },
-  { name: 'Auditor', accessRole: 'Assisting Auditor' },
+  { name: 'Assisting Auditor', accessRole: 'Assisting Auditor' },
   { name: 'Auditee', accessRole: 'Issue Owner (auditee)' },
 ];
 
@@ -169,6 +170,15 @@ export function getRoleAuthorityInfo(role?: string): RoleAuthorityInfo {
         border: 'border-cyan-300',
         description: 'Supervisory review: Tier 1 review and clearance of fieldwork working notes.',
       };
+    case 'Supervising Auditor':
+      return {
+        label: 'Supervising Auditor · Workpaper Clearance',
+        shortRole: 'Supervising Auditor',
+        bg: 'bg-cyan-100',
+        text: 'text-cyan-900',
+        border: 'border-cyan-300',
+        description: 'Supervisory review: coordinate fieldwork and clear working paper completion.',
+      };
     case 'Independent Reviewer':
       return {
         label: 'Independent Reviewer · Quality Review',
@@ -224,6 +234,15 @@ export function getRoleAuthorityInfo(role?: string): RoleAuthorityInfo {
         text: 'text-emerald-900',
         border: 'border-emerald-300',
         description: 'Business unit portal: view issued findings, submit management action plans, and upload remediation evidence.',
+      };
+    default:
+      return {
+        label: `${cleanRole || 'User'} · Assigned Access`,
+        shortRole: cleanRole || 'User',
+        bg: 'bg-slate-100',
+        text: 'text-slate-900',
+        border: 'border-slate-300',
+        description: 'Access and permissions are governed by the configured role permission matrix.',
       };
   }
 }

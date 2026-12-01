@@ -7181,7 +7181,7 @@ export const MasterDataSetupAccessView: React.FC<{
                         <select
                           value={
                             roleDefinitions.find((role) => role.name.toLowerCase() === (usr.roles[0] || '').toLowerCase())?.name ??
-                            (usr.roles[0] || 'Auditor')
+                            normalizeRole(usr.roles[0])
                           }
                           onChange={(e) => handleUpdateUserRole(usr.id, e.target.value)}
                           className="text-[10px] bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded px-1.5 py-0.5 text-slate-700 dark:text-purple-200 hover:border-[#492785] cursor-pointer focus:outline-none focus:ring-1 focus:ring-[#492785]"
@@ -7250,7 +7250,7 @@ export const MasterDataSetupAccessView: React.FC<{
                         <button type="button"
                           onClick={() => handleOpenEditAccess(usr)}
                           className="px-2 py-1 bg-[#492785] hover:bg-[#3b1f6b] text-white rounded text-[10px] font-semibold cursor-pointer whitespace-nowrap">
-                          {accessActive && !isSystemAdmin ? 'View access' : 'Edit access'}
+                          {accessActive && !isSystemAdmin ? 'View access' : 'Profile'}
                         </button>
                         {canSimulateAccess && <button type="button"
                           onClick={() => { const found = userProfiles.find((u: UserProfile) => u.name === usr.name); if (found) { onChangeUser(found); } else { const roleName = usr.roles[0]; const accessRole = normalizeRole(roleName); onChangeUser({ id: usr.id, name: usr.name, roleTitle: usr.roles.join(', '), fullLabel: `${usr.name} — ${usr.roles.join(', ')}`, headerSubtitle: roleName, department: usr.title, canApproveHead: accessRole === 'Chief Audit Executive' || accessRole === 'System administrator', canApproveIndependent: accessRole === 'Audit Division Head' || accessRole === 'Audit Supervisor' || accessRole === 'Independent Reviewer', canApproveCAE: accessRole === 'Chief Audit Executive' }); } }}

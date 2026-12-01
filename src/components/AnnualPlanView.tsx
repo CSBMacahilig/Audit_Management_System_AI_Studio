@@ -51,6 +51,41 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
   const [newModalError, setNewModalError] = useState<string | null>(null);
   const [showPlanDocModal, setShowPlanDocModal] = useState<boolean>(false);
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
+  type PlanLifecycleStatus = 'Draft' | 'Submitted for approval' | 'Changes requested' | 'Approved';
+  const [planLifecycleStatus, setPlanLifecycleStatus] = useState<PlanLifecycleStatus>('Draft');
+  const [showPlanChangeModal, setShowPlanChangeModal] = useState(false);
+  const [planChangeReason, setPlanChangeReason] = useState('');
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(`ams_annual_plan_status_${selectedYear}`);
+      if (
+        saved === 'Draft' ||
+        saved === 'Submitted for approval' ||
+        saved === 'Changes requested' ||
+        saved === 'Approved'
+      ) {
+        setPlanLifecycleStatus(saved);
+      }
+    } catch {
+      // local persistence may be unavailable; keep the in-session lifecycle state.
+    }
+  }, [selectedYear]);
+
+  const savePlanLifecycleStatus = (status: PlanLifecycleStatus) => {
+    setPlanLifecycleStatus(status);
+    try {
+      localStorage.setItem(`ams_annual_plan_status_${selectedYear}`, status);
+      localStorage.setItem(`ams_annual_plan_status_trail_${selectedYear}`, JSON.stringify({
+        status,
+        changedBy: getCurrentAccountEmail(),
+        changedAt: new Date().toISOString(),
+        reason: planChangeReason.trim() || undefined,
+      }));
+    } catch {
+      // local persistence may be unavailable; the current screen remains usable.
+    }
+  };
 
   // New audit form state
   const [newTitle, setNewTitle] = useState('');
@@ -342,6 +377,17 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+            planLifecycleStatus === 'Approved'
+              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+              : planLifecycleStatus === 'Submitted for approval'
+              ? 'bg-amber-50 text-amber-800 border-amber-200'
+              : planLifecycleStatus === 'Changes requested'
+              ? 'bg-orange-50 text-orange-800 border-orange-200'
+              : 'bg-slate-100 text-slate-700 border-slate-200'
+          }`}>
+            {planLifecycleStatus}
+          </span>
           <button
             type="button"
             onClick={() => setShowPlanDocModal(true)}
@@ -349,6 +395,52 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
           >
             Plan document
           </button>
+          {planLifecycleStatus === 'Draft' || planLifecycleStatus === 'Changes requested' ? (
+            <button
+              type="button"
+              onClick={() => {
+                savePlanLifecycleStatus('Submitted for approval');
+                setBannerMessage('Annual Audit Plan submitted to the Audit Committee for approval.');
+              }}
+              className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap"
+            >
+              Submit for approval
+            </button>
+          ) : planLifecycleStatus === 'Submitted for approval' ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  savePlanLifecycleStatus('Approved');
+                  setBannerMessage('Annual Audit Plan approved by the Audit Committee.');
+                }}
+                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Committee approve
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPlanChangeReason('');
+                  setShowPlanChangeModal(true);
+                }}
+                className="px-3.5 py-2 bg-white border border-amber-300 text-amber-800 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap"
+              >
+                Return for changes
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setPlanChangeReason('');
+                setShowPlanChangeModal(true);
+              }}
+              className="px-3.5 py-2 bg-white/75 border border-slate-300 text-slate-700 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap"
+            >
+              Request plan change
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -493,6 +585,7 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
                     <select
                       aria-label={`Audit division for ${eng.ref}`}
                       value={eng.auditDivisionId || ''}
+                       disabled={planLifecycleStatus === 'Approved' || planLifecycleStatus === 'Submitted for approval'}
                       onClick={(event) => event.stopPropagation()}
                       onChange={(event) => {
                         event.stopPropagation();
@@ -529,6 +622,7 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
                       <select
                         aria-label={`Audit status for ${eng.ref}`}
                         value={eng.status}
+                         disabled={planLifecycleStatus === 'Approved' || planLifecycleStatus === 'Submitted for approval'}
                         onChange={(event) => onUpdateEngagementStatus(eng.id, event.target.value)}
                         className="max-w-40 px-2 py-1 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded text-[11px] text-slate-700 dark:text-purple-200"
                       >
@@ -952,6 +1046,49 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
         </SectionedModalForm>
       )}
 
+      {showPlanChangeModal && (
+        <ModalPortal>
+          <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 z-[70]">
+            <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-lg w-full p-5">
+              <h3 className="text-base font-bold text-slate-900 dark:text-purple-50">
+                {planLifecycleStatus === 'Submitted for approval' ? 'Return plan for changes' : 'Request annual plan change'}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-1">
+                Document the change reason for Committee review and the audit trail.
+              </p>
+              <textarea
+                value={planChangeReason}
+                onChange={(event) => setPlanChangeReason(event.target.value)}
+                rows={5}
+                placeholder="Describe the required changes..."
+                className="mt-4 w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-xs text-slate-900 dark:text-purple-50"
+              />
+              <div className="mt-4 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowPlanChangeModal(false)}
+                  className="px-3.5 py-1.5 border border-slate-300 rounded-md text-xs font-semibold text-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={!planChangeReason.trim()}
+                  onClick={() => {
+                    savePlanLifecycleStatus('Changes requested');
+                    setShowPlanChangeModal(false);
+                    setBannerMessage('Plan changes submitted for Committee consideration.');
+                  }}
+                  className="px-3.5 py-1.5 bg-[#492785] disabled:opacity-50 text-white rounded-md text-xs font-semibold"
+                >
+                  Submit change request
+                </button>
+              </div>
+            </div>
+          </div>
+        </ModalPortal>
+      )}
+
       {/* Modal: Plan Document */}
       {showPlanDocModal && (
         <ModalPortal>
@@ -961,7 +1098,9 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
               Annual Audit Plan {selectedYear} — Board Audit Committee Charter Memo
             </h3>
             <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-1">
-              Approved by the Audit Committee of Silangan Teachers&apos; Savings Bank (Ref: BAC-RES-2026-01).
+              {planLifecycleStatus === 'Approved'
+                ? `Approved by the Audit Committee (Ref: BAC-RES-${selectedYear}-01).`
+                : `Current lifecycle status: ${planLifecycleStatus}. Committee approval is required before execution.`}
             </p>
             <div className="mt-4 p-3.5 bg-white/55 dark:bg-white/[0.04] rounded-md border border-slate-200/85 dark:border-purple-300/15 text-xs space-y-2 text-slate-700 dark:text-purple-200">
               <div className="flex justify-between">
