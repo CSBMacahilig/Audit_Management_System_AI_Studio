@@ -1,11 +1,52 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
+  :root {
+    color-scheme: light;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
   body {
     font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-    background-color: #CCF2E8;
-    color: #1F2937;
+    background-color: #EAE2FA;
+    background-image:
+      radial-gradient(circle at 12% 10%, rgba(139, 92, 246, 0.22), transparent 42%),
+      radial-gradient(circle at 88% 14%, rgba(247, 168, 27, 0.14), transparent 36%),
+      radial-gradient(circle at 60% 92%, rgba(109, 40, 217, 0.16), transparent 48%),
+      linear-gradient(135deg, #F5F0FE 0%, #EAE1FA 50%, #DFD0F8 100%);
+    background-attachment: fixed;
+    color: #0F172A;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    transition: background-color 200ms ease, color 200ms ease;
+  }
+
+  html.dark body {
+    background-color: #0E091C;
+    background-image:
+      radial-gradient(circle at 14% 12%, rgba(139, 92, 246, 0.28), transparent 42%),
+      radial-gradient(circle at 86% 16%, rgba(192, 132, 252, 0.16), transparent 38%),
+      radial-gradient(circle at 52% 92%, rgba(88, 28, 135, 0.34), transparent 50%),
+      linear-gradient(135deg, #0B0716 0%, #150E28 52%, #1E1338 100%);
+    background-attachment: fixed;
+    color: #F5F3FF;
+  }
+
+  h1, h2, h3 {
+    text-wrap: balance;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #7C3AED;
+    outline-offset: 2px;
   }
 
   .font-mono-tabular {
@@ -17,4 +58,3 @@
     font-variant-numeric: tabular-nums;
   }
 }
-

@@ -1,19 +1,38 @@
 import React, { useState } from 'react';
-import { login, AuthSession, changeOwnPassword } from '../utils/authStore';
-import { scorePasswordStrength, PASSWORD_STRENGTH_LABELS, PASSWORD_STRENGTH_COLORS } from '../utils/security';
+import { Moon, Sun } from 'lucide-react';
+import { login, changeOwnPassword, isSystemAdminRole, AuthSession } from '../utils/authStore';
+import { applyTheme, getSavedTheme, ThemeMode } from '../utils/theme';
 
 // ─────────────────────────────────────────────────────────────────────────────
-// LoginPage
+// LoginPage (Supabase System User Sign-In)
 // ─────────────────────────────────────────────────────────────────────────────
 
 interface LoginPageProps {
   onLoginSuccess: (session: AuthSession) => void;
+  theme?: ThemeMode;
+  onToggleTheme?: () => void;
 }
 
-export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
+export const LoginPage: React.FC<LoginPageProps> = ({
+  onLoginSuccess,
+  theme: controlledTheme,
+  onToggleTheme,
+}) => {
+  const [localTheme, setLocalTheme] = useState<ThemeMode>(() => getSavedTheme());
+  const theme = controlledTheme ?? localTheme;
+  const handleToggleTheme = () => {
+    if (onToggleTheme) {
+      onToggleTheme();
+    } else {
+      const next: ThemeMode = theme === 'dark' ? 'light' : 'dark';
+      applyTheme(next);
+      setLocalTheme(next);
+    }
+  };
+
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false); // IA-6
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [locked, setLocked] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -22,137 +41,173 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     e.preventDefault();
     setError('');
     setLocked(false);
-    if (!username.trim() || !password.trim()) {
-      setError('Login failed. Invalid user ID or password.'); // IA-7: generic
+
+    if (!username.trim() || !password) {
+      setError('Please enter your user ID and password.');
       return;
     }
+
     setLoading(true);
-    const result = await login(username, password);
+    const result = await login(username.trim(), password);
     setLoading(false);
 
     if (result.success && result.session) {
       onLoginSuccess(result.session);
     } else {
+      setLocked(Boolean(result.locked));
       setError(result.error ?? 'Login failed. Invalid user ID or password.');
-      if (result.locked) setLocked(true);
     }
   };
 
   return (
-    <div className="min-h-screen bg-[#E8E2F4] flex items-center justify-center p-4">
-      <div className="w-full max-w-md">
+    <div className="min-h-screen relative overflow-hidden flex items-center justify-center p-4">
+      {/* Ambient purple gradient orbs */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -top-28 -left-20 w-96 h-96 rounded-full bg-purple-500/25 dark:bg-purple-600/30 blur-3xl"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -bottom-32 -right-20 w-[28rem] h-[28rem] rounded-full bg-fuchsia-400/20 dark:bg-violet-500/25 blur-3xl"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute top-1/3 right-1/4 w-64 h-64 rounded-full bg-amber-300/15 dark:bg-indigo-500/20 blur-3xl"
+      />
+
+      {/* Top-right Dark / Light Toggle */}
+      <div className="absolute top-5 right-5 z-20">
+        <button
+          type="button"
+          onClick={handleToggleTheme}
+          aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/75 dark:bg-[#1E1535]/80 hover:bg-white dark:hover:bg-[#2A1E48] text-slate-700 dark:text-purple-100 border border-white/80 dark:border-purple-300/20 backdrop-blur-xl text-xs font-semibold shadow-sm transition-colors cursor-pointer"
+        >
+          {theme === 'dark' ? (
+            <>
+              <Sun className="w-3.5 h-3.5 text-amber-300" />
+              <span>Light mode</span>
+            </>
+          ) : (
+            <>
+              <Moon className="w-3.5 h-3.5 text-[#492785]" />
+              <span>Dark mode</span>
+            </>
+          )}
+        </button>
+      </div>
+
+      <div className="relative z-10 w-full max-w-md">
         {/* Brand header */}
-        <div className="flex flex-col items-center mb-8">
-          <div className="bg-white rounded-xl px-6 py-4 shadow-lg border border-[#542D84]/10 flex items-center gap-2 mb-6">
-            <div className="relative flex items-baseline tracking-tight leading-none">
-              <span className="text-[#F37021] font-serif font-bold text-[28px]">City</span>
+        <div className="flex flex-col items-center mb-7">
+          <div className="bg-white/85 dark:bg-white/95 backdrop-blur-xl rounded-xl px-5 py-3.5 shadow-[0_8px_24px_rgba(73,39,133,0.12)] border border-white/80 flex items-center mb-5">
+            <div className="relative flex items-baseline tracking-tight leading-none pt-1">
+              <span className="text-[#F37021] font-serif font-bold text-[26px]">City</span>
               <div className="relative inline-flex flex-col ml-0.5">
-                <span className="text-[7px] font-bold tracking-wider uppercase text-[#512B81] -mb-1">
+                <span className="text-[6.5px] font-bold tracking-wider uppercase text-[#512B81] -mb-1">
                   a UNIONBANK subsidiary
                 </span>
-                <span className="text-[#512B81] font-serif font-bold text-[28px]">Savings</span>
+                <span className="text-[#512B81] font-serif font-bold text-[26px]">Savings</span>
               </div>
             </div>
           </div>
-          <h1 className="text-[22px] font-bold text-slate-900 tracking-tight text-center">
+          <h1 className="text-[22px] font-bold text-slate-900 dark:text-purple-50 tracking-tight text-center">
             Audit Management System
           </h1>
-          <p className="text-sm text-slate-500 mt-1 text-center">
-            CSB · Internal Audit Division
+          <p className="text-sm text-slate-600 dark:text-purple-200/80 mt-1 text-center">
+            Internal Audit Division Workspace
           </p>
         </div>
 
-        {/* Login card */}
-        <div className="bg-white rounded-2xl shadow-xl border border-slate-200 p-8">
-          <h2 className="text-[17px] font-bold text-slate-900 mb-1">Sign in</h2>
-          <p className="text-xs text-slate-500 mb-6">Enter your credentials to access the system.</p>
+        {/* Frosted glass login card */}
+        <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-2xl rounded-2xl shadow-[0_20px_50px_rgba(73,39,133,0.14)] dark:shadow-[0_20px_50px_rgba(0,0,0,0.5)] border border-white/80 dark:border-purple-300/20 p-7 sm:p-8">
+          <h2 className="text-[17px] font-bold text-slate-900 dark:text-purple-50 mb-1">Sign in to your account</h2>
+          <p className="text-xs text-slate-600 dark:text-purple-200/75 mb-6 leading-relaxed">
+            Enter your username, corporate email, or employee number to continue.
+          </p>
 
-          <form onSubmit={handleSubmit} className="space-y-4" noValidate>
-            {/* IA-5: autocomplete="off" on username, no hints */}
+          {error && (
+            <div
+              className={`mb-4 flex items-start gap-2.5 px-4 py-3 rounded-lg text-sm border backdrop-blur-md ${
+                locked
+                  ? 'bg-red-50/90 dark:bg-rose-950/60 border-red-200 dark:border-rose-400/30 text-red-900 dark:text-rose-200'
+                  : 'bg-amber-50/90 dark:bg-amber-950/60 border-amber-200 dark:border-amber-400/30 text-amber-800 dark:text-amber-200'
+              }`}
+            >
+              <svg className="w-4 h-4 mt-0.5 shrink-0" fill="currentColor" viewBox="0 0 20 20">
+                <path
+                  fillRule="evenodd"
+                  d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 1 1-2 0 1 1 0 0 1 2 0zm-1-8a1 1 0 0 0-1 1v3a1 1 0 0 0 2 0V6a1 1 0 0 0-1-1z"
+                  clipRule="evenodd"
+                />
+              </svg>
+              <span>{error}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="space-y-4">
             <div>
-              <label htmlFor="login-username" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Username, Email, or Employee ID
+              <label className="block text-xs font-semibold text-slate-700 dark:text-purple-100 mb-1.5" htmlFor="login-username">
+                User ID or Email
               </label>
               <input
                 id="login-username"
                 type="text"
                 autoComplete="username"
-                autoCapitalize="none"
-                spellCheck={false}
                 value={username}
-                onChange={(e) => { setUsername(e.target.value); setError(''); }}
-                placeholder="e.g. christian.macahilig, email, or CSB-0001"
-                className="w-full px-4 py-2.5 bg-white border border-slate-300 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#492785]/30 focus:border-[#492785] transition-colors"
-                disabled={loading}
+                onChange={(e) => {
+                  setUsername(e.target.value);
+                  if (error) setError('');
+                }}
+                placeholder="e.g. christian.macahilig or email"
+                className="w-full px-3.5 py-2.5 bg-white/85 dark:bg-[#24193E]/85 border border-slate-300/90 dark:border-purple-300/20 rounded-xl text-sm text-slate-900 dark:text-purple-50 placeholder:text-slate-400 dark:placeholder:text-purple-300/45 focus:outline-none focus:border-[#5D33A6] focus:ring-2 focus:ring-[#7C3AED]/20"
               />
             </div>
 
             <div>
-              <label htmlFor="login-password" className="block text-xs font-semibold text-slate-700 mb-1.5">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-purple-100 mb-1.5" htmlFor="login-password">
                 Password
               </label>
-              {/* IA-5: no autocomplete hint; IA-6: show/hide toggle */}
               <div className="relative">
                 <input
                   id="login-password"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
                   value={password}
-                  onChange={(e) => { setPassword(e.target.value); setError(''); }}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    if (error) setError('');
+                  }}
                   placeholder="Enter your password"
-                  className="w-full px-4 py-2.5 bg-white border border-slate-300 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#492785]/30 focus:border-[#492785] transition-colors pr-11"
-                  disabled={loading}
+                  className="w-full px-3.5 py-2.5 pr-16 bg-white/85 dark:bg-[#24193E]/85 border border-slate-300/90 dark:border-purple-300/20 rounded-xl text-sm text-slate-900 dark:text-purple-50 placeholder:text-slate-400 dark:placeholder:text-purple-300/45 focus:outline-none focus:border-[#5D33A6] focus:ring-2 focus:ring-[#7C3AED]/20"
                 />
-                {/* IA-6: show/hide password toggle (optional control) */}
                 <button
                   type="button"
-                  tabIndex={-1}
-                  onClick={() => setShowPassword((p) => !p)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer select-none text-sm transition-colors"
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  onClick={() => setShowPassword((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-slate-500 dark:text-purple-300 hover:text-slate-800 dark:hover:text-white px-1.5 py-0.5 cursor-pointer"
                 >
-                  {showPassword ? (
-                    // eye-off
-                    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-                  ) : (
-                    // eye
-                    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-                  )}
+                  {showPassword ? 'Hide' : 'Show'}
                 </button>
               </div>
             </div>
 
-            {/* IA-7/IA-8/IA-9: error display — always generic */}
-            {error && (
-              <div className={`flex items-start gap-2.5 px-4 py-3 rounded-lg text-sm border ${
-                locked
-                  ? 'bg-red-50 border-red-200 text-red-800'
-                  : 'bg-amber-50 border-amber-200 text-amber-800'
-              }`}>
-                <svg className="w-4 h-4 mt-0.5 shrink-0" fill="currentColor" viewBox="0 0 20 20">
-                  <path fillRule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 1 1-2 0 1 1 0 0 1 2 0zm-1-8a1 1 0 0 0-1 1v3a1 1 0 0 0 2 0V6a1 1 0 0 0-1-1z" clipRule="evenodd" />
-                </svg>
-                <span>{error}</span>
-              </div>
-            )}
-
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-2.5 bg-[#492785] hover:bg-[#3b1f6b] disabled:bg-slate-300 text-white text-sm font-bold rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed mt-2"
+              className="w-full py-2.5 px-4 bg-gradient-to-r from-[#5B32A3] to-[#492785] hover:from-[#693BB8] hover:to-[#562E9B] disabled:from-slate-300 disabled:to-slate-300 dark:disabled:from-purple-950 dark:disabled:to-purple-950 text-white text-sm font-semibold rounded-xl transition-all cursor-pointer disabled:cursor-not-allowed shadow-[0_6px_20px_rgba(73,39,133,0.28)]"
             >
               {loading ? 'Signing in…' : 'Sign in'}
             </button>
           </form>
 
-          <p className="mt-6 text-center text-[11px] text-slate-400">
-            Contact your system administrator if you need access or your account is locked.
+          <p className="mt-6 text-center text-[11px] text-slate-500 dark:text-purple-300/65">
+            Accounts lock automatically after 3 consecutive failed sign-in attempts.
           </p>
         </div>
 
         {/* Security notice */}
-        <p className="mt-4 text-center text-[11px] text-slate-400">
-          Protected by OCISO BSSC V3 · TLS 1.2+ · All sessions logged
+        <p className="mt-4 text-center text-[11px] text-slate-500 dark:text-purple-300/70">
+          CitySavings Internal Audit · 8-hour secure session
         </p>
       </div>
     </div>
@@ -160,132 +215,163 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
-// ForcePasswordChange — shown when requiresPasswordChange = true (PM-3)
+// ForcePasswordChange
 // ─────────────────────────────────────────────────────────────────────────────
 
 interface ForcePasswordChangeProps {
   session: AuthSession;
   onChanged: (updatedSession: AuthSession) => void;
   onLogout: () => void;
+  theme?: ThemeMode;
+  onToggleTheme?: () => void;
 }
 
 export const ForcePasswordChange: React.FC<ForcePasswordChangeProps> = ({
   session,
   onChanged,
   onLogout,
+  theme: controlledTheme,
+  onToggleTheme,
 }) => {
-  const [currentPw, setCurrentPw] = useState('');
-  const [newPw, setNewPw] = useState('');
-  const [confirmPw, setConfirmPw] = useState('');
-  const [showCurrent, setShowCurrent] = useState(false);
-  const [showNew, setShowNew] = useState(false);
+  const [localTheme, setLocalTheme] = useState<ThemeMode>(() => getSavedTheme());
+  const theme = controlledTheme ?? localTheme;
+  const handleToggleTheme = () => {
+    if (onToggleTheme) {
+      onToggleTheme();
+    } else {
+      const next: ThemeMode = theme === 'dark' ? 'light' : 'dark';
+      applyTheme(next);
+      setLocalTheme(next);
+    }
+  };
+
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-
-  const strength = scorePasswordStrength(newPw);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (newPw !== confirmPw) {
-      setError('New passwords do not match.');
+    if (!currentPassword || !newPassword || !confirmPassword) {
+      setError('All password fields are required.');
       return;
     }
-    if (newPw.length < 8) {
-      setError('Password must be at least 8 characters.');
+    if (newPassword !== confirmPassword) {
+      setError('New password and confirmation do not match.');
       return;
     }
-    if (!/[a-zA-Z]/.test(newPw) || !/[0-9]/.test(newPw)) {
-      setError('Password must contain at least one letter and one number.');
-      return;
-    }
+
     setLoading(true);
-    const result = await changeOwnPassword(session, currentPw, newPw);
+    const result = await changeOwnPassword(session, currentPassword, newPassword);
     setLoading(false);
+
     if (result.success) {
       onChanged({ ...session, requiresPasswordChange: false });
     } else {
-      setError(result.error ?? 'Failed to change password.');
+      setError(result.error ?? 'Failed to update password.');
     }
   };
 
   return (
-    <div className="min-h-screen bg-[#E8E2F4] flex items-center justify-center p-4">
-      <div className="w-full max-w-md">
-        <div className="bg-white rounded-2xl shadow-xl border border-slate-200 p-8">
-          <div className="flex items-center gap-2 mb-1">
-            <span className="w-8 h-8 rounded-full bg-amber-100 border border-amber-300 flex items-center justify-center text-amber-700 text-lg font-bold">!</span>
-            <h2 className="text-[17px] font-bold text-slate-900">Password change required</h2>
-          </div>
-          <p className="text-xs text-slate-500 mb-6">
-            PM-3: You must set a new password before accessing the system.
-            Password must be at least 8 characters and contain letters and numbers.
-          </p>
+    <div className="min-h-screen relative overflow-hidden flex items-center justify-center p-4">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -top-24 -left-20 w-96 h-96 rounded-full bg-purple-500/25 dark:bg-purple-600/30 blur-3xl"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -bottom-24 -right-20 w-96 h-96 rounded-full bg-violet-400/20 dark:bg-indigo-500/25 blur-3xl"
+      />
 
-          <form onSubmit={handleSubmit} className="space-y-4" noValidate>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">Current password</label>
-              <div className="relative">
-                <input type={showCurrent ? 'text' : 'password'} autoComplete="current-password"
-                  value={currentPw} onChange={(e) => setCurrentPw(e.target.value)}
-                  className="w-full px-4 py-2.5 bg-white border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#492785]/30 focus:border-[#492785] pr-11"
-                  disabled={loading} />
-                <button type="button" tabIndex={-1} onClick={() => setShowCurrent((p) => !p)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer text-sm">
-                  {showCurrent ? '🙈' : '👁️'}
-                </button>
-              </div>
-            </div>
+      <div className="absolute top-5 right-5 z-20">
+        <button
+          type="button"
+          onClick={handleToggleTheme}
+          aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/75 dark:bg-[#1E1535]/80 hover:bg-white dark:hover:bg-[#2A1E48] text-slate-700 dark:text-purple-100 border border-white/80 dark:border-purple-300/20 backdrop-blur-xl text-xs font-semibold shadow-sm transition-colors cursor-pointer"
+        >
+          {theme === 'dark' ? (
+            <>
+              <Sun className="w-3.5 h-3.5 text-amber-300" />
+              <span>Light mode</span>
+            </>
+          ) : (
+            <>
+              <Moon className="w-3.5 h-3.5 text-[#492785]" />
+              <span>Dark mode</span>
+            </>
+          )}
+        </button>
+      </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">New password</label>
-              <div className="relative">
-                <input type={showNew ? 'text' : 'password'} autoComplete="new-password"
-                  value={newPw} onChange={(e) => setNewPw(e.target.value)}
-                  className="w-full px-4 py-2.5 bg-white border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#492785]/30 focus:border-[#492785] pr-11"
-                  disabled={loading} />
-                <button type="button" tabIndex={-1} onClick={() => setShowNew((p) => !p)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer text-sm">
-                  {showNew ? '🙈' : '👁️'}
-                </button>
-              </div>
-              {newPw && (
-                <div className="mt-2">
-                  <div className="flex gap-1">
-                    {[0,1,2,3,4].map((i) => (
-                      <div key={i} className={`h-1.5 flex-1 rounded-full transition-colors ${i <= strength ? PASSWORD_STRENGTH_COLORS[strength] : 'bg-slate-200'}`} />
-                    ))}
-                  </div>
-                  <p className="text-[11px] text-slate-500 mt-1">Strength: <strong>{PASSWORD_STRENGTH_LABELS[strength]}</strong></p>
-                </div>
-              )}
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">Confirm new password</label>
-              <input type="password" autoComplete="new-password"
-                value={confirmPw} onChange={(e) => setConfirmPw(e.target.value)}
-                className="w-full px-4 py-2.5 bg-white border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#492785]/30 focus:border-[#492785]"
-                disabled={loading} />
-            </div>
-
-            {error && (
-              <div className="px-4 py-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-800">
-                {error}
-              </div>
-            )}
-
-            <button type="submit" disabled={loading}
-              className="w-full py-2.5 bg-[#492785] hover:bg-[#3b1f6b] disabled:bg-slate-300 text-white text-sm font-bold rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed">
-              {loading ? 'Saving…' : 'Set new password'}
-            </button>
-          </form>
-
-          <button type="button" onClick={onLogout}
-            className="mt-4 w-full text-center text-xs text-slate-400 hover:text-slate-700 cursor-pointer transition-colors">
-            Cancel and sign out
-          </button>
+      <div className="relative z-10 w-full max-w-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-2xl rounded-2xl shadow-[0_20px_50px_rgba(73,39,133,0.14)] dark:shadow-[0_20px_50px_rgba(0,0,0,0.5)] border border-white/80 dark:border-purple-300/20 p-8">
+        <div className="text-xs font-semibold text-[#492785] dark:text-purple-300 mb-1">
+          First login security check
         </div>
+        <h2 className="text-lg font-bold text-slate-900 dark:text-purple-50">Update your password</h2>
+        <p className="text-xs text-slate-600 dark:text-purple-200/80 mt-1 mb-5 leading-relaxed">
+          Signed in as <strong>{session.fullName}</strong> (@{session.username}). Please replace your temporary password before continuing.
+        </p>
+
+        {error && (
+          <div className="mb-4 px-3.5 py-2.5 bg-red-50/90 dark:bg-rose-950/60 border border-red-200 dark:border-rose-400/30 rounded-lg text-xs text-red-800 dark:text-rose-200">
+            {error}
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-purple-100 mb-1">Current password</label>
+            <input
+              type="password"
+              autoComplete="current-password"
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              className="w-full px-3 py-2 bg-white/85 dark:bg-[#24193E]/85 border border-slate-300/90 dark:border-purple-300/20 rounded-xl text-sm text-slate-900 dark:text-purple-50"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-purple-100 mb-1">New password</label>
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              className="w-full px-3 py-2 bg-white/85 dark:bg-[#24193E]/85 border border-slate-300/90 dark:border-purple-300/20 rounded-xl text-sm text-slate-900 dark:text-purple-50"
+            />
+            <p className="text-[11px] text-slate-500 dark:text-purple-300/65 mt-1">
+              Minimum {isSystemAdminRole(session.role) ? 12 : 8} characters with uppercase, lowercase, number, and symbol.
+            </p>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-purple-100 mb-1">Confirm new password</label>
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              className="w-full px-3 py-2 bg-white/85 dark:bg-[#24193E]/85 border border-slate-300/90 dark:border-purple-300/20 rounded-xl text-sm text-slate-900 dark:text-purple-50"
+            />
+          </div>
+          <div className="flex items-center gap-3 pt-1">
+            <button
+              type="submit"
+              disabled={loading}
+              className="flex-1 py-2.5 px-4 bg-gradient-to-r from-[#5B32A3] to-[#492785] hover:from-[#693BB8] hover:to-[#562E9B] disabled:from-slate-300 disabled:to-slate-300 text-white text-xs font-semibold rounded-xl cursor-pointer shadow-sm"
+            >
+              {loading ? 'Updating…' : 'Update password'}
+            </button>
+            <button
+              type="button"
+              onClick={onLogout}
+              className="py-2.5 px-4 bg-white/80 dark:bg-white/10 hover:bg-white dark:hover:bg-white/15 text-slate-700 dark:text-purple-100 border border-slate-300 dark:border-purple-300/20 text-xs font-semibold rounded-xl cursor-pointer"
+            >
+              Sign out
+            </button>
+          </div>
+        </form>
       </div>
     </div>
   );

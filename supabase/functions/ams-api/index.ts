@@ -250,7 +250,8 @@ function isValidScale(value: unknown): value is RiskScale {
 async function saveRiskScales(request: Request, scales: unknown) {
   const session = await getActiveSession(request);
   if (!session) return response(401, { success: false, error: "Your session is invalid or expired. Sign in again." });
-  if (session.user.role !== "admin") {
+  const normalizedRole = String(session.user.role || "").trim().toLowerCase();
+  if (normalizedRole !== "admin" && !normalizedRole.includes("system administrator")) {
     return response(403, { success: false, error: "Only a system administrator can manage audit division scales." });
   }
   if (!Array.isArray(scales) || scales.length < 1 || scales.length > 100 || !scales.every(isValidScale)) {

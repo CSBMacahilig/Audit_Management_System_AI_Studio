@@ -28,6 +28,8 @@ import type {
   WorkingNote,
 } from '../data/auditData';
 import {
+  formatIdentifier,
+  nextUniqueYearIdentifier,
   normalizeLegacyIdentifier,
   normalizeYearIdentifier,
 } from './identifiers';
@@ -157,7 +159,7 @@ function rowToFinding(row: any): AuditFinding {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function rowToTimeline(row: any): TimelineActivity {
   return {
-    id: normalizeLegacyIdentifier(row.id, 'AL', 1),
+    id: row.id,
     name: row.name,
     roleResponsible: row.role_responsible,
     dueDate: row.due_date,
@@ -170,7 +172,7 @@ function rowToTimeline(row: any): TimelineActivity {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function rowToFile(row: any): AuditFile {
   return {
-    id: normalizeLegacyIdentifier(row.id, 'AF', 1),
+    id: row.id,
     name: row.name,
     folder: row.folder,
     size: row.size,
@@ -182,7 +184,7 @@ function rowToFile(row: any): AuditFile {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function rowToActivityLog(row: any): ActivityLogItem {
   return {
-    id: normalizeLegacyIdentifier(row.id, 'AL', 1),
+    id: row.id,
     timestamp: row.timestamp,
     actor: row.actor,
     action: row.action,
@@ -193,7 +195,7 @@ function rowToActivityLog(row: any): ActivityLogItem {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function rowToIssue(row: any): IssueRegisterItem {
   return {
-    id: normalizeLegacyIdentifier(row.id, 'IS', 1),
+    id: row.id,
     ref: normalizeLegacyIdentifier(row.ref, 'IS', 1),
     title: row.title,
     auditRef: row.audit_ref,
@@ -220,7 +222,7 @@ function rowToIssue(row: any): IssueRegisterItem {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function rowToUniverse(row: any): UniverseEntity {
   return {
-    id: normalizeLegacyIdentifier(row.id, 'AU', 1),
+    id: row.id,
     code: normalizeLegacyIdentifier(row.code, 'AU', 1),
     name: row.name,
     division: row.division,
@@ -258,12 +260,15 @@ function rowToSizing(row: any): SizingConfig {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function rowToUserProfile(row: any): UserProfile {
+  const roleTitle = String(row.role_title ?? '').trim();
+  const headerSubtitle = String(row.header_subtitle ?? '').trim();
+  const fullLabel = String(row.full_label ?? '').trim();
   return {
-    id: normalizeLegacyIdentifier(row.id, 'IA', 1),
+    id: row.id,
     name: row.name,
-    roleTitle: row.role_title,
-    fullLabel: row.full_label,
-    headerSubtitle: row.header_subtitle,
+    roleTitle,
+    fullLabel,
+    headerSubtitle,
     department: row.department,
     canApproveHead: row.can_approve_head,
     canApproveIndependent: row.can_approve_independent,
@@ -299,18 +304,25 @@ export async function fetchEngagements(): Promise<AuditEngagement[]> {
 
   if (engRes.error) { console.error('fetchEngagements:', engRes.error.message); return []; }
 
+  const seenRefs = new Set<string>();
   return (engRes.data ?? []).map((row) => {
     const id = row.id;
     const resolvedRow = !row.audit_division_id && customDivisions[`engagement:${id}`]
       ? { ...row, audit_division_id: customDivisions[`engagement:${id}`] }
       : row;
-    return rowToEngagement(resolvedRow, {
+    const engagement = rowToEngagement(resolvedRow, {
       workingNotes: (wnRes.data ?? []).filter((r) => r.engagement_id === id).map(rowToWorkingNote),
       findings: (fndRes.data ?? []).filter((r) => r.engagement_id === id).map(rowToFinding),
       timelineActivities: (taRes.data ?? []).filter((r) => r.engagement_id === id).map(rowToTimeline),
       files: (fileRes.data ?? []).filter((r) => r.engagement_id === id).map(rowToFile),
       activityLog: (logRes.data ?? []).filter((r) => r.engagement_id === id).map(rowToActivityLog),
     });
+    const refKey = engagement.ref.trim().toUpperCase();
+    if (seenRefs.has(refKey) && row.ref) {
+      engagement.ref = String(row.ref).trim();
+    }
+    seenRefs.add(engagement.ref.trim().toUpperCase());
+    return engagement;
   });
 }
 
@@ -358,23 +370,67 @@ export async function upsertEngagement(eng: AuditEngagement): Promise<string | n
     modified_at: modifiedAt,
     updated_at: new Date().toISOString(),
   };
-  const { error } = await supabase.from('engagements').upsert(payload);
-  if (error && (error.code === '23503' || error.message.includes('audit_division_id'))) {
-    const { error: retryErr } = await supabase
-      .from('engagements')
-      .upsert({ ...payload, audit_division_id: null });
-    if (retryErr) {
-      console.error('upsertEngagement:', retryErr.message);
-      return retryErr.message;
+  const executeUpsert = async (recordPayload: typeof payload) => {
+    const { error } = await supabase.from('engagements').upsert(recordPayload);
+    if (error && (error.code === '23503' || error.message.includes('audit_division_id'))) {
+      const { error: retryErr } = await supabase
+        .from('engagements')
+        .upsert({ ...recordPayload, audit_division_id: null });
+      if (!retryErr) {
+        await saveCustomDivisionAssignment('engagement', eng.id, eng.auditDivisionId);
+      }
+      return retryErr ?? null;
     }
-    await saveCustomDivisionAssignment('engagement', eng.id, eng.auditDivisionId);
-    return null;
+    if (!error) {
+      await saveCustomDivisionAssignment('engagement', eng.id, undefined);
+    }
+    return error ?? null;
+  };
+
+  let error = await executeUpsert(payload);
+  if (
+    error &&
+    (error.code === '23505' || error.message.includes('engagements_ref_key'))
+  ) {
+    const { data: dbRows } = await supabase
+      .from('engagements')
+      .select('id, ref, year');
+    const rows = dbRows ?? [];
+    const existingById = rows.find((r) => r.id === eng.id);
+    const conflictingByRef = rows.find(
+      (r) =>
+        typeof r.ref === 'string' &&
+        r.ref.trim().toLowerCase() === payload.ref.trim().toLowerCase() &&
+        r.id !== eng.id
+    );
+
+    let resolvedRef = payload.ref;
+    if (existingById?.ref && existingById.id === eng.id && !rows.some(
+      (r) => r.id !== eng.id && String(r.ref).trim().toLowerCase() === String(existingById.ref).trim().toLowerCase()
+    )) {
+      resolvedRef = String(existingById.ref).trim();
+    } else if (conflictingByRef || rows.length > 0) {
+      resolvedRef = nextUniqueYearIdentifier(rows, 'AE', eng.year);
+    }
+
+    if (resolvedRef !== payload.ref) {
+      const updatedReportRef = resolvedRef.replace(/^AE-/i, 'IA-') + '-RPT';
+      eng.ref = resolvedRef;
+      if (!eng.reportRef || eng.reportRef.startsWith('IA-')) {
+        eng.reportRef = updatedReportRef;
+      }
+      error = await executeUpsert({
+        ...payload,
+        ref: resolvedRef,
+        report_ref: eng.reportRef,
+      });
+    }
   }
+
   if (error) {
     console.error('upsertEngagement:', error.message);
     return error.message;
   }
-  await saveCustomDivisionAssignment('engagement', eng.id, undefined);
   return null;
 }
 
@@ -544,11 +600,20 @@ export async function fetchUniverse(): Promise<UniverseEntity[]> {
     fetchMasterData<Record<string, string>>(CUSTOM_DIVISION_MAP_KEY, {}),
   ]);
   if (error) { console.error('fetchUniverse:', error.message); return []; }
-  return (data ?? []).map((row, index) => rowToUniverse({
-    ...row,
-    audit_division_id: row.audit_division_id ?? customDivisions[`universe:${row.id}`] ?? null,
-    code: normalizeLegacyIdentifier(row.code, 'AU', index + 1),
-  }));
+  const seenCodes = new Set<string>();
+  let nextSeq = 1;
+  return (data ?? []).map((row, index) => {
+    let code = normalizeLegacyIdentifier(row.code, 'AU', index + 1);
+    while (seenCodes.has(code.toUpperCase())) {
+      code = formatIdentifier('AU', nextSeq++);
+    }
+    seenCodes.add(code.toUpperCase());
+    return rowToUniverse({
+      ...row,
+      audit_division_id: row.audit_division_id ?? customDivisions[`universe:${row.id}`] ?? null,
+      code,
+    });
+  });
 }
 
 export async function upsertUniverseEntity(entity: UniverseEntity): Promise<string | null> {
@@ -844,6 +909,16 @@ export async function fetchMasterData<T>(key: string, fallback: T): Promise<T> {
   return fallback;
 }
 
+export async function fetchActiveMasterData(key: string, fallback: string[]): Promise<string[]> {
+  const [items, inactiveMap] = await Promise.all([
+    fetchMasterData<string[]>(key, fallback),
+    fetchMasterData<Record<string, string[]>>('master_inactive_items', {}),
+  ]);
+  const inactiveSet = new Set((inactiveMap[key] ?? []).map((value) => value.trim().toLowerCase()));
+  const active = items.filter((item) => !inactiveSet.has(item.trim().toLowerCase()));
+  return active.length > 0 ? active : items;
+}
+
 export async function saveMasterData<T>(key: string, value: T): Promise<void> {
   const actor = getCurrentAccountEmail();
   const modifiedAt = new Date().toISOString();
@@ -856,7 +931,7 @@ export async function saveMasterData<T>(key: string, value: T): Promise<void> {
 
   // 2. Try to sync to Supabase public.master_data
   try {
-    await supabase.from('master_data').upsert({
+    const { error } = await supabase.from('master_data').upsert({
       id: key,
       data: value as any,
       added_by: actor,
@@ -864,8 +939,11 @@ export async function saveMasterData<T>(key: string, value: T): Promise<void> {
       modified_at: modifiedAt,
       updated_at: new Date().toISOString(),
     });
-  } catch {
-    // If table does not exist in Supabase, localStorage ensures it stays persistent
+    if (error) {
+      console.warn(`saveMasterData(${key}):`, error.message);
+    }
+  } catch (err) {
+    console.warn(`saveMasterData(${key}) failed:`, err);
   }
 }
 

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import {
   AuditEngagement,
   AuditDivisionRiskScale,
+  AuditorDivisionAssignment,
   AuditFile,
   AuditFinding,
   EngagementSubTabId,
@@ -20,6 +21,8 @@ import { FieldworkView } from './components/FieldworkView';
 import { SettingsView } from './components/SettingsView';
 import {
   AuditUniverseView,
+  DEFAULT_AUDIT_CATEGORIES,
+  DEFAULT_ENTITY_TYPES,
   DEFAULT_ROLE_PERMISSIONS_MATRIX,
   DEFAULT_SETUP_ITEMS,
   IssuesView,
@@ -28,20 +31,26 @@ import {
   TimelineView,
 } from './components/AdditionalViews';
 import { LoginPage, ForcePasswordChange } from './components/LoginPage';
-import { AdminUserManagement } from './components/AdminUserManagement';
 import { BulkImportModal, BulkImportResult } from './components/BulkImportModal';
 import {
   canAccessTab,
   DEFAULT_ROLE_DEFINITIONS,
   hasMatrixCapability,
+  normalizeRole,
   RolePermissionMatrixRow,
 } from './utils/rbac';
 import { AccessGuard } from './components/AccessGuard';
 import {
   AuthSession,
   adminAddUser,
+  deleteUnifiedSystemUser,
+  ensureSystemUsersForProfiles,
+  fetchSystemUsersMap,
+  isSystemAdminRole,
   loadSession,
   logout,
+  resolveAuditRoleLabel,
+  saveSession,
   seedDefaultAdmin,
 } from './utils/authStore';
 import {
@@ -52,6 +61,7 @@ import {
   fetchFrequencies,
   fetchAuditDivisionRiskScales,
   fetchMasterData,
+  fetchActiveMasterData,
   upsertEngagement,
   upsertIssue,
   upsertWorkingNote,
@@ -72,9 +82,9 @@ import {
 } from './utils/db';
 import { SizingConfig } from './data/auditData';
 import { canTransitionEngagementStatus, EngagementStatus } from './utils/brw';
-import { formatIdentifier, formatYearIdentifier, nextIdentifierSequence } from './utils/identifiers';
+import { formatIdentifier, nextIdentifierSequence, nextUniqueYearIdentifier } from './utils/identifiers';
 import { getCurrentAccountEmail } from './utils/auditMetadata';
-import { formatDateForDisplay } from './utils/date';
+import { formatDateForDisplay, toDateInputValue } from './utils/date';
 import {
   BulkImportRow,
   BulkImportTarget,
@@ -87,6 +97,7 @@ import {
   getAuditFieldworkWeeks,
   getAuditRiskLevel,
 } from './utils/riskScale';
+import { applyTheme, getSavedTheme, ThemeMode } from './utils/theme';
 
 // Fallback profile used when user_profiles table is empty (fresh database)
 const FALLBACK_USER: UserProfile = {
@@ -109,10 +120,19 @@ const FALLBACK_USER: UserProfile = {
 };
 
 export default function App() {
+  // ── Theme state ───────────────────────────────────────────────────────────
+  const [theme, setTheme] = useState<ThemeMode>(() => getSavedTheme());
+  const toggleTheme = () => {
+    setTheme((prev) => {
+      const next: ThemeMode = prev === 'dark' ? 'light' : 'dark';
+      applyTheme(next);
+      return next;
+    });
+  };
+
   // ── Auth state ────────────────────────────────────────────────────────────
   const [authSession, setAuthSession] = useState<AuthSession | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [showAdminPanel, setShowAdminPanel] = useState(false);
   const [showBulkImport, setShowBulkImport] = useState(false);
 
   // Seed the default admin account (idempotent) and restore any existing session
@@ -125,7 +145,7 @@ export default function App() {
   }, []);
 
   const handleLoginSuccess = (session: AuthSession) => {
-    if (session.role !== 'admin') setAccessMode('enforced');
+    if (!isSystemAdminRole(session.role)) setAccessMode('enforced');
     setAuthSession(session);
   };
 
@@ -133,7 +153,6 @@ export default function App() {
     logout();
     setAuthSession(null);
     setAccessMode('enforced');
-    setShowAdminPanel(false);
   };
 
   const handlePasswordChanged = (updatedSession: AuthSession) => {
@@ -148,6 +167,9 @@ export default function App() {
     DEFAULT_AUDIT_DIVISION_RISK_SCALES
   );
   const [userProfiles, setUserProfiles] = useState<UserProfile[]>([]);
+  const [masterEntityTypes, setMasterEntityTypes] = useState<string[]>(DEFAULT_ENTITY_TYPES);
+  const [masterAuditCategories, setMasterAuditCategories] = useState<string[]>(DEFAULT_AUDIT_CATEGORIES);
+  const [auditorDivisionAssignments, setAuditorDivisionAssignments] = useState<AuditorDivisionAssignment[]>([]);
   const [permissionMatrix, setPermissionMatrix] = useState<RolePermissionMatrixRow[]>(DEFAULT_ROLE_PERMISSIONS_MATRIX);
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [accessMode, setAccessMode] = useState<'off' | 'simulated' | 'enforced'>(() => {
@@ -190,24 +212,122 @@ export default function App() {
       fetchAuditDivisionRiskScales(),
       fetchMasterData('app_roles', DEFAULT_ROLE_DEFINITIONS),
       fetchMasterData('role_permissions_matrix', DEFAULT_ROLE_PERMISSIONS_MATRIX),
-    ]).then(([engs, iss, uni, profiles, freq, divisionScales, _roles, matrix]) => {
+      fetchActiveMasterData('entity_types', DEFAULT_ENTITY_TYPES),
+      fetchActiveMasterData('audit_categories', DEFAULT_AUDIT_CATEGORIES),
+      fetchMasterData<AuditorDivisionAssignment[]>('auditor_division_access', []),
+      fetchMasterData<Array<{ id?: string; name?: string; email?: string }>>('access_users_registry', []),
+      fetchSystemUsersMap(),
+    ]).then(([engs, iss, uni, profiles, freq, divisionScales, roles, matrix, entityTypes, auditCategories, divisionAccess, savedRegistry, sysMap]) => {
+      if (Array.isArray(roles) && roles.length > 0) {
+        try {
+          localStorage.setItem('ams_master_app_roles', JSON.stringify(roles));
+        } catch {
+          // ignore
+        }
+      }
+
+      const emailByProfileId: Record<string, string> = {};
+      if (Array.isArray(savedRegistry)) {
+        savedRegistry.forEach((entry) => {
+          if (entry?.id && entry?.email) emailByProfileId[entry.id] = entry.email;
+          if (entry?.name && entry?.email) emailByProfileId[`name:${entry.name.toLowerCase()}`] = entry.email;
+        });
+      }
+
+      const mergedProfiles = profiles.map((p) => {
+        const regEmail = emailByProfileId[p.id] || emailByProfileId[`name:${p.name.toLowerCase()}`];
+        const cleanEmail = (p.email || regEmail || '').trim().toLowerCase();
+        const sys =
+          sysMap[p.id] ||
+          (cleanEmail ? sysMap[cleanEmail] : undefined) ||
+          sysMap[`name:${p.name.trim().toLowerCase()}`];
+        if (!sys) {
+          return regEmail && !p.email ? { ...p, email: regEmail } : p;
+        }
+        return {
+          ...p,
+          email: p.email || sys.email || regEmail,
+          accountStatus: (sys.isActive ? 'Active' : 'Inactive') as UserProfile['accountStatus'],
+          isLocked: sys.isLocked,
+          failedLoginCount: sys.failedLoginCount,
+          requiresPasswordChange: sys.requiresPasswordChange,
+          lastLoginDate: sys.lastLogin || p.lastLoginDate,
+          isPrivileged: p.isPrivileged || isSystemAdminRole(sys.role),
+        };
+      });
+
+      // Keep configured role definitions synced strictly with roles saved in user_profiles (+ custom roles)
+      const profileRoleNames: string[] = [];
+      const seenRoleLower = new Set<string>();
+      mergedProfiles.forEach((p) => {
+        const raw = resolveAuditRoleLabel(p.headerSubtitle, p.roleTitle);
+        raw.split(',').map((part) => part.trim()).filter(Boolean).forEach((roleName) => {
+          const lower = roleName.toLowerCase();
+          if (!seenRoleLower.has(lower)) {
+            seenRoleLower.add(lower);
+            profileRoleNames.push(roleName);
+          }
+        });
+      });
+      const customRoles = Array.isArray(roles)
+        ? roles.filter((r) => r.custom && !seenRoleLower.has(r.name.trim().toLowerCase()))
+        : [];
+      const syncedRoles = [
+        ...profileRoleNames.map((name) => ({ name })),
+        ...customRoles.map((r) => ({ name: r.name.trim(), custom: true })),
+      ];
+      if (syncedRoles.length > 0) {
+        try {
+          localStorage.setItem('ams_master_app_roles', JSON.stringify(syncedRoles));
+        } catch {
+          // ignore
+        }
+      }
+
+      void ensureSystemUsersForProfiles(mergedProfiles, emailByProfileId);
+
       setEngagements(engs);
       setIssues(iss);
       setUniverse(uni);
+      setUserProfiles(mergedProfiles);
       setAuditDivisionRiskScales(divisionScales);
       setPermissionMatrix(matrix);
+      if (Array.isArray(divisionAccess)) {
+        setAuditorDivisionAssignments(divisionAccess);
+      }
+      if (Array.isArray(entityTypes) && entityTypes.length > 0) {
+        setMasterEntityTypes(entityTypes);
+      }
+      if (Array.isArray(auditCategories) && auditCategories.length > 0) {
+        setMasterAuditCategories(auditCategories);
+      }
       if (authSession) {
-        const matched = profiles.find(
+        const matched = mergedProfiles.find(
           (p) =>
-            p.name.toLowerCase() === authSession.fullName.toLowerCase() ||
+            p.id === authSession.userId ||
             (authSession.email && p.email && p.email.toLowerCase() === authSession.email.toLowerCase()) ||
+            p.name.toLowerCase() === authSession.fullName.toLowerCase() ||
             (authSession.username && p.email && p.email.toLowerCase().startsWith(authSession.username.toLowerCase())) ||
-            p.fullLabel.toLowerCase().includes(authSession.username.toLowerCase()) ||
+            (authSession.username && p.fullLabel.toLowerCase().includes(authSession.username.toLowerCase())) ||
             (authSession.username && p.employeeNumber && p.employeeNumber.toLowerCase() === authSession.username.toLowerCase())
         );
-        setCurrentUser(matched ?? profiles[0] ?? USERS[0] ?? FALLBACK_USER);
+        if (matched && (authSession.role === 'admin' || authSession.role === 'user')) {
+          const actualRole = resolveAuditRoleLabel(matched.headerSubtitle, matched.roleTitle);
+          if (actualRole && actualRole !== authSession.role) {
+            saveSession({ ...authSession, role: actualRole });
+          }
+        }
+        const adminFallback =
+          mergedProfiles.find((p) => isSystemAdminRole(p.headerSubtitle || p.roleTitle, p.isPrivileged)) ??
+          USERS.find((p) => normalizeRole(p.headerSubtitle || p.roleTitle) === 'System administrator') ??
+          USERS[0] ??
+          FALLBACK_USER;
+        setCurrentUser(
+          matched ??
+          (isSystemAdminRole(authSession.role) ? adminFallback : mergedProfiles[0] ?? USERS[0] ?? FALLBACK_USER)
+        );
       } else {
-        setCurrentUser(profiles[0] ?? USERS[0] ?? FALLBACK_USER);
+        setCurrentUser(mergedProfiles[0] ?? USERS[0] ?? FALLBACK_USER);
       }
       setFrequenciesState(freq);
     }).catch((err) => {
@@ -335,7 +455,7 @@ export default function App() {
           if (error) throw new Error(error);
           const username = getText(row, 'username');
           if (username) {
-            if (!authSession || authSession.role !== 'admin') {
+            if (!authSession || !isSystemAdminRole(authSession.role)) {
               const rollbackError = await deleteUserProfile(profile.id);
               if (rollbackError) importedProfiles.push(profile);
               throw new Error(
@@ -345,10 +465,11 @@ export default function App() {
               );
             }
             const accountResult = await adminAddUser(authSession, {
+              id: profile.id,
               username,
               fullName: profile.name,
               email: profile.email ?? '',
-              role: 'user',
+              role: resolveAuditRoleLabel(profile.headerSubtitle, profile.roleTitle),
               password: getText(row, 'initial_password'),
             });
             if (!accountResult.success) {
@@ -372,15 +493,12 @@ export default function App() {
           const startDate = requireDate(row, 'start_date');
           const endDate = requireDate(row, 'end_date');
           const year = getText(row, 'year') ? requireNumber(row, 'year') : Number(startDate.slice(0, 4));
-          const yearEngagements = [...engagements, ...importedEngagements].filter((engagement) => engagement.year === year);
-          const nextSequence = Math.max(
-            0,
-            ...yearEngagements.map((engagement) => {
-              const match = engagement.ref.match(new RegExp(`^AE-${year}-(\\d+)$`, 'i'));
-              return match ? Number(match[1]) : 0;
-            })
-          ) + 1;
-          const ref = getText(row, 'ref') || formatYearIdentifier('AE', year, nextSequence);
+          const allKnownEngagements = [...engagements, ...importedEngagements];
+          const rawRef = getText(row, 'ref');
+          const ref = rawRef || nextUniqueYearIdentifier(allKnownEngagements, 'AE', year);
+          const matchedExisting = allKnownEngagements.find(
+            (item) => item.ref.trim().toLowerCase() === ref.trim().toLowerCase()
+          );
           const likelihood = requireNumber(row, 'likelihood');
           const impact = requireNumber(row, 'impact');
           const riskScore = likelihood * impact;
@@ -389,7 +507,7 @@ export default function App() {
           const budgetedHours = requireNumber(row, 'budgeted_hours');
           const title = getText(row, 'title');
           const engagement: AuditEngagement = {
-            id: ref.toLowerCase(),
+            id: matchedExisting?.id || ref.toLowerCase(),
             ref,
             year,
             title,
@@ -602,13 +720,21 @@ export default function App() {
   };
 
   const handleUpdateUserProfile = (profile: UserProfile) => {
-    setUserProfiles((prev) => prev.map((p) => p.id === profile.id ? profile : p));
+    setUserProfiles((prev) => {
+      const exists = prev.some((p) => p.id === profile.id);
+      return exists
+        ? prev.map((p) => (p.id === profile.id ? { ...p, ...profile } : p))
+        : [...prev, profile];
+    });
+    setCurrentUser((prev) => (prev && prev.id === profile.id ? { ...prev, ...profile } : prev));
     upsertUserProfile(profile);
   };
 
   const handleDeleteUserProfile = (id: string) => {
+    const target = userProfiles.find((p) => p.id === id);
     setUserProfiles((prev) => prev.filter((p) => p.id !== id));
     deleteUserProfile(id);
+    void deleteUnifiedSystemUser(id, { email: target?.email, fullName: target?.name });
   };
 
   const handleSaveSizing = (configs: SizingConfig[]) => {
@@ -1068,11 +1194,17 @@ export default function App() {
   };
 
   const handleDraftFromUniverse = () => {
-    const exists = engagements.some((e) => e.ref === 'AUD-2026-011');
+    const exists = engagements.some(
+      (e) =>
+        e.ref.toUpperCase() === 'AUD-2026-011' ||
+        e.ref.toUpperCase() === 'AE-2026-011' ||
+        e.entityName.trim().toLowerCase() === 'fixed assets & head office procurement'
+    );
     if (exists) return;
+    const draftedRef = nextUniqueYearIdentifier(engagements, 'AE', 2026);
     const drafted: AuditEngagement = {
-      id: formatYearIdentifier('AE', 2026, 11).toLowerCase(),
-      ref: formatYearIdentifier('AE', 2026, 11),
+      id: draftedRef.toLowerCase(),
+      ref: draftedRef,
       year: 2026,
       title: 'Fixed Assets & Head Office Procurement Audit',
       category: 'Operations',
@@ -1202,14 +1334,16 @@ export default function App() {
 
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-[#E8E2F4] flex items-center justify-center">
-        <div className="text-slate-500 text-sm animate-pulse">Loading…</div>
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="px-5 py-3 rounded-2xl bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-white/80 dark:border-purple-300/20 text-[#492785] dark:text-purple-200 font-medium text-sm shadow-sm">
+          Loading workspace…
+        </div>
       </div>
     );
   }
 
   if (!authSession) {
-    return <LoginPage onLoginSuccess={handleLoginSuccess} />;
+    return <LoginPage onLoginSuccess={handleLoginSuccess} theme={theme} onToggleTheme={toggleTheme} />;
   }
 
   if (authSession.requiresPasswordChange) {
@@ -1218,40 +1352,145 @@ export default function App() {
         session={authSession}
         onChanged={handlePasswordChanged}
         onLogout={handleLogout}
+        theme={theme}
+        onToggleTheme={toggleTheme}
       />
     );
   }
 
   if (dataLoading) {
     return (
-      <div className="min-h-screen bg-[#E8E2F4] flex items-center justify-center">
-        <div className="text-slate-500 text-sm animate-pulse">Loading data…</div>
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="px-5 py-3 rounded-2xl bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-white/80 dark:border-purple-300/20 text-[#492785] dark:text-purple-200 font-medium text-sm shadow-sm">
+          Loading audit workspace…
+        </div>
       </div>
     );
   }
 
   const accessRole = currentUser?.headerSubtitle || currentUser?.roleTitle || '';
+  const normalizedAccessRole = normalizeRole(accessRole);
+  const isExecOrAdminRole =
+    normalizedAccessRole === 'System administrator' ||
+    normalizedAccessRole === 'Chief Audit Executive';
+  const currentUserEmailLower = (currentUser?.email || authSession.email || '').trim().toLowerCase();
+  const currentUserNameLower = (currentUser?.name || authSession.fullName || '').trim().toLowerCase();
+  const divisionAssignment = auditorDivisionAssignments.find(
+    (item) =>
+      (currentUserEmailLower && item.auditorEmail.trim().toLowerCase() === currentUserEmailLower) ||
+      (currentUserNameLower && item.auditorName.trim().toLowerCase() === currentUserNameLower)
+  );
+  const activeDivisionScopeIds =
+    accessActive &&
+    !isExecOrAdminRole &&
+    divisionAssignment?.limitAccessToDivisions &&
+    divisionAssignment.divisionIds.length > 0
+      ? divisionAssignment.divisionIds
+      : null;
+
+  const allowedDivisionNames = new Set(
+    (activeDivisionScopeIds ?? [])
+      .map((id) => auditDivisionRiskScales.find((s) => s.id === id)?.name.trim().toLowerCase())
+      .filter((n): n is string => Boolean(n))
+  );
+
+  const scopedUniverse = activeDivisionScopeIds
+    ? universe.filter(
+        (u) =>
+          (u.auditDivisionId && activeDivisionScopeIds.includes(u.auditDivisionId)) ||
+          allowedDivisionNames.has((u.division || '').trim().toLowerCase())
+      )
+    : universe;
+
+  const scopedEngagements = activeDivisionScopeIds
+    ? engagements.filter(
+        (e) =>
+          (e.auditDivisionId && activeDivisionScopeIds.includes(e.auditDivisionId)) ||
+          allowedDivisionNames.has((e.department || '').trim().toLowerCase()) ||
+          allowedDivisionNames.has((e.category || '').trim().toLowerCase())
+      )
+    : engagements;
+
+  const scopedEngagementRefs = new Set(scopedEngagements.map((e) => e.ref.toLowerCase()));
+  const scopedIssues = activeDivisionScopeIds
+    ? issues.filter((iss) => scopedEngagementRefs.has((iss.auditRef || '').toLowerCase()))
+    : issues;
+
+  const scopedSelectedEngagement =
+    scopedEngagements.find((e) => e.id === selectedEngagementId) || null;
+
+  const computeUniverseDueStatus = (nextDue?: string): 'Overdue' | 'Due soon' | 'On track' => {
+    if (!nextDue) return 'On track';
+    if (nextDue.toLowerCase().includes('overdue')) return 'Overdue';
+    const iso = toDateInputValue(nextDue);
+    if (!iso) return 'On track';
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const diffDays = Math.ceil(
+      (Date.parse(`${iso}T00:00:00Z`) - Date.parse(`${todayIso}T00:00:00Z`)) / 86_400_000
+    );
+    if (diffDays < 0) return 'Overdue';
+    if (diffDays <= 30) return 'Due soon';
+    return 'On track';
+  };
+
   const canImportTab = (tab: MainTabId) =>
-    authSession.role === 'admin' ||
+    isSystemAdminRole(authSession.role) ||
     canAccessTab(accessRole, tab, accessActive, permissionMatrix).allowed;
   const bulkImportTargets: BulkImportTarget[] = [
     ...(canImportTab('universe') ? ['universe' as const] : []),
-    ...(authSession.role === 'admin' ? ['profiles' as const] : []),
+    ...(isSystemAdminRole(authSession.role) ? ['profiles' as const] : []),
     ...(canImportTab('annual-plan') ? ['annual_plan' as const] : []),
     ...(canImportTab('fieldwork') ? ['working_notes' as const, 'findings' as const] : []),
     ...(canImportTab('issues') ? ['issues' as const] : []),
   ];
 
+  const PAGE_INTRO: Record<MainTabId, { title: string; subtitle: string }> = {
+    overview: {
+      title: 'Audit overview',
+      subtitle: 'Executive snapshot of inherent risk, annual plan progress, open issues, and upcoming re-audits.',
+    },
+    universe: {
+      title: 'Audit universe',
+      subtitle: 'Register auditable units, review risk ratings and cycles, and track when each unit is next due.',
+    },
+    'annual-plan': {
+      title: 'Annual audit plan',
+      subtitle: 'Schedule engagements for the audit year, assign leads and reviewers, and launch fieldwork.',
+    },
+    timeline: {
+      title: 'Timeline & milestones',
+      subtitle: 'Track engagement schedules, target completion dates, and milestone status across the year.',
+    },
+    fieldwork: {
+      title: 'Fieldwork workspace',
+      subtitle: 'Review your action queue, prepare working notes and findings, manage PBC requests, and issue reports.',
+    },
+    issues: {
+      title: 'Issues & remediation',
+      subtitle: 'Monitor management action plans, due-date extensions, evidence uploads, and issue closure.',
+    },
+    'master-data': {
+      title: 'Master data',
+      subtitle: 'Maintain shared reference lists, audit divisions, internal auditors, and auditee unit contacts.',
+    },
+    settings: {
+      title: 'Settings',
+      subtitle: 'Configure risk scales per division, auditor division access, engagement sizing, templates, and security.',
+    },
+    setup: {
+      title: 'Setup checklist',
+      subtitle: 'Step-by-step onboarding guide to prepare divisions, master lists, universe, and access controls.',
+    },
+    access: {
+      title: 'Access & permissions',
+      subtitle: 'Manage user accounts, define roles, and control what each role can view or edit across the app.',
+    },
+  };
+  const pageMeta = PAGE_INTRO[activeTab];
+
   // ── Authenticated app ─────────────────────────────────────────────────────
   return (
-    <div className="min-h-screen bg-[#E8E2F4] text-slate-900 pb-16">
-      {/* Admin user management modal */}
-      {showAdminPanel && authSession.role === 'admin' && (
-        <AdminUserManagement
-          session={authSession}
-          onClose={() => setShowAdminPanel(false)}
-        />
-      )}
+    <>
       {showBulkImport && bulkImportTargets.length > 0 && (
         <BulkImportModal
           targets={bulkImportTargets}
@@ -1281,33 +1520,40 @@ export default function App() {
         onChangeUser={setCurrentUser}
         userProfiles={roleSimulationProfiles}
         permissionMatrix={permissionMatrix}
-        canSimulateAccess={authSession.role === 'admin' && accessMode !== 'enforced'}
+        canSimulateAccess={isSystemAdminRole(authSession.role) && accessMode !== 'enforced'}
         accessActive={accessActive}
         accessMode={accessMode}
         onChangeAccessMode={(mode) => {
-          if (authSession.role !== 'admin') return;
+          if (!isSystemAdminRole(authSession.role)) return;
           setAndPersistAccessMode(mode);
         }}
         onToggleAccess={() => {
-          if (authSession.role === 'admin') {
+          if (isSystemAdminRole(authSession.role)) {
             setAndPersistAccessMode(accessMode === 'enforced' ? 'simulated' : 'enforced');
           }
         }}
-        selectedEngagement={activeTab === 'fieldwork' ? selectedEngagement : null}
+        selectedEngagement={activeTab === 'fieldwork' ? scopedSelectedEngagement : null}
         onAdvanceEngagementStage={handleAdvanceEngagementStage}
         authSession={authSession}
         onLogout={handleLogout}
-        onOpenAdminPanel={() => setShowAdminPanel(true)}
+        onOpenAdminPanel={() => handleSelectTab('access')}
         onResetSystemForUAT={handleResetSystemForUAT}
-      />
-
-      <main className="w-full max-w-[1220px] mx-auto px-4 sm:px-6 mt-2">
-        {bulkImportTargets.length > 0 && (
-          <div className="mb-3 flex justify-end">
-            <button type="button" onClick={() => setShowBulkImport(true)}
-              className="rounded-md border border-[#492785] bg-white px-3.5 py-2 text-xs font-semibold text-[#492785] hover:bg-purple-50">
-              Bulk import
-            </button>
+        pageTitle={pageMeta.title}
+        pageSubtitle={pageMeta.subtitle}
+        canBulkImport={bulkImportTargets.length > 0}
+        onOpenBulkImport={() => setShowBulkImport(true)}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+      >
+        {activeDivisionScopeIds && (
+          <div className="px-4 py-2.5 bg-white/65 dark:bg-purple-950/50 backdrop-blur-xl border border-purple-200/80 dark:border-purple-300/20 rounded-2xl text-xs text-[#492785] dark:text-purple-200 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
+            <span>
+              <strong>Division access scope active:</strong> Showing only records for{' '}
+              {auditDivisionRiskScales
+                .filter((s) => activeDivisionScopeIds.includes(s.id))
+                .map((s) => s.name)
+                .join(', ') || 'your assigned divisions'}.
+            </span>
           </div>
         )}
         {(() => {
@@ -1367,13 +1613,13 @@ export default function App() {
                 reason={accessCheck.reason}
                 requiredRole={accessCheck.requiredRole}
                 onGoToOverview={() => handleSelectTab('overview')}
-                onSwitchRole={authSession.role === 'admin' ? () => {
+                onSwitchRole={isSystemAdminRole(authSession.role) ? () => {
                   const profiles = roleSimulationProfiles;
                   const currentIdx = profiles.findIndex((u) => u.id === currentUser?.id);
                   const nextUser = profiles[(currentIdx + 1) % profiles.length];
                   if (nextUser) setCurrentUser(nextUser);
                 } : undefined}
-                onBypassSimulation={authSession.role === 'admin' ? () => setAndPersistAccessMode('off') : undefined}
+                onBypassSimulation={isSystemAdminRole(authSession.role) ? () => setAndPersistAccessMode('off') : undefined}
               />
             );
           }
@@ -1382,9 +1628,9 @@ export default function App() {
             <>
               {activeTab === 'overview' && (
                 <OverviewView
-                  engagements={engagements}
-                  universe={universe}
-                  issues={issues}
+                  engagements={scopedEngagements}
+                  universe={scopedUniverse}
+                  issues={scopedIssues}
                   onSelectLifecycleStage={handleSelectLifecycleStage}
                   onOpenEngagement={handleSelectEngagement}
                   onSelectTab={handleSelectTab}
@@ -1393,8 +1639,8 @@ export default function App() {
 
               {activeTab === 'universe' && (
                 <AuditUniverseView
-                  universe={universe}
-                  universeRecords={universe.map((u) => ({
+                  universe={scopedUniverse}
+                  universeRecords={scopedUniverse.map((u) => ({
                     id: u.id,
                     code: u.code,
                     name: u.name,
@@ -1410,15 +1656,15 @@ export default function App() {
                     riskNotes: u.riskNotes,
                     lastAudit: u.lastAudited || '—',
                     nextDue: u.nextDue || '—',
-                    nextDueStatus: (u.nextDue && u.nextDue.toLowerCase().includes('overdue')
-                      ? 'Overdue'
-                      : 'On track') as 'Overdue' | 'Due soon' | 'On track',
+                    nextDueStatus: computeUniverseDueStatus(u.nextDue),
                     addedBy: u.addedBy,
                     modifiedBy: u.modifiedBy,
                     modifiedAt: u.modifiedAt,
                   }))}
                   frequencies={frequencies}
                   auditDivisionRiskScales={auditDivisionRiskScales}
+                  entityTypes={masterEntityTypes}
+                  auditCategories={masterAuditCategories}
                   isReauditMode={activeLifecycleStage === 7}
                   onAddUniverseEntity={handleAddUniverseEntity}
                   onUpdateUniverseEntity={handleUpdateUniverseEntity}
@@ -1428,14 +1674,36 @@ export default function App() {
 
               {activeTab === 'annual-plan' && (
                 <AnnualPlanView
-                  engagements={engagements}
-                  universe={universe}
+                  engagements={scopedEngagements}
+                  allEngagements={engagements}
+                  universe={scopedUniverse}
                   userProfiles={userProfiles}
                   auditDivisionRiskScales={auditDivisionRiskScales}
                   onSelectEngagement={handleSelectEngagement}
                   onAddEngagement={(newEng) => {
-                    upsertEngagement(newEng);
-                    setEngagements((prev) => [newEng, ...prev]);
+                    const hasCollision = engagements.some(
+                      (item) => item.ref.trim().toLowerCase() === newEng.ref.trim().toLowerCase()
+                    );
+                    const safeRef = hasCollision
+                      ? nextUniqueYearIdentifier(engagements, 'AE', newEng.year)
+                      : newEng.ref;
+                    const prepared: AuditEngagement = {
+                      ...newEng,
+                      ref: safeRef,
+                      reportRef: safeRef.replace(/^AE-/i, 'IA-') + '-RPT',
+                    };
+                    setEngagements((prev) => [prepared, ...prev]);
+                    void upsertEngagement(prepared).then(() => {
+                      if (prepared.ref !== safeRef) {
+                        setEngagements((prev) =>
+                          prev.map((item) =>
+                            item.id === prepared.id
+                              ? { ...item, ref: prepared.ref, reportRef: prepared.reportRef }
+                              : item
+                          )
+                        );
+                      }
+                    });
                   }}
                   onUpdateEngagement={handleUpdateEngagement}
                   onUpdateEngagementStatus={handleUpdateEngagementStatus}
@@ -1446,21 +1714,21 @@ export default function App() {
 
               {activeTab === 'timeline' && (
                 <TimelineView
-                  engagements={engagements}
+                  engagements={scopedEngagements}
                   onOpenEngagement={handleSelectEngagement}
                 />
               )}
 
               {activeTab === 'fieldwork' && (
                 <FieldworkView
-                  engagements={engagements}
-                  selectedEngagement={selectedEngagement}
+                  engagements={scopedEngagements}
+                  selectedEngagement={scopedSelectedEngagement}
                   onSelectEngagement={handleSelectEngagement}
                   activeSubTab={activeSubTab}
                   onSelectSubTab={handleSelectSubTab}
                   currentUser={currentUser ?? FALLBACK_USER}
                   onChangeUser={setCurrentUser}
-                  canSimulateRole={authSession.role === 'admin' && accessMode !== 'enforced'}
+                  canSimulateRole={isSystemAdminRole(authSession.role) && accessMode !== 'enforced'}
                   userProfiles={roleSimulationProfiles}
                   accessActive={accessActive}
                   onApproveWorkingNote={handleApproveWorkingNote}
@@ -1476,8 +1744,8 @@ export default function App() {
 
               {activeTab === 'issues' && (
                 <IssuesView
-                  engagements={engagements}
-                  issues={issues}
+                  engagements={scopedEngagements}
+                  issues={scopedIssues}
                   onUpdateIssue={handleUpdateIssue}
                   activeLifecycleStage={activeLifecycleStage}
                   onValidateAndCloseFinding={handleValidateAndCloseFinding}
@@ -1494,6 +1762,9 @@ export default function App() {
                     ...engagements.map((engagement) => engagement.auditDivisionId),
                   ].filter((id): id is string => Boolean(id))}
                   onSaveAuditDivisionRiskScales={handleSaveAuditDivisionRiskScales}
+                  auditorDivisionAssignments={auditorDivisionAssignments}
+                  onSaveAuditorDivisionAssignments={setAuditorDivisionAssignments}
+                  userProfiles={roleSimulationProfiles}
                   onSaveSizing={handleSaveSizing}
                   onResetSystemForUAT={handleResetSystemForUAT}
                 />
@@ -1507,10 +1778,10 @@ export default function App() {
                   currentUser={currentUser ?? FALLBACK_USER}
                   onChangeUser={setCurrentUser}
                   userProfiles={userProfiles}
-                  canSimulateAccess={authSession.role === 'admin'}
+                  canSimulateAccess={isSystemAdminRole(authSession.role)}
                   accessActive={accessActive}
                   onToggleAccess={() => {
-                    if (authSession.role === 'admin') {
+                    if (isSystemAdminRole(authSession.role)) {
                       setAndPersistAccessMode(accessMode === 'enforced' ? 'simulated' : 'enforced');
                     }
                   }}
@@ -1521,13 +1792,18 @@ export default function App() {
                   onResetSystemForUAT={handleResetSystemForUAT}
                   onRolePermissionMatrixChange={setPermissionMatrix}
                   universe={universe}
+                  engagements={engagements}
+                  issues={issues}
+                  auditDivisionRiskScales={auditDivisionRiskScales}
                   onUpdateUniverseEntity={handleUpdateUniverseEntity}
+                  onEntityTypesChange={setMasterEntityTypes}
+                  onAuditCategoriesChange={setMasterAuditCategories}
                 />
               )}
             </>
           );
         })()}
-      </main>
-    </div>
+      </HeaderAndLifecycle>
+    </>
   );
 }

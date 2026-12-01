@@ -65,3 +65,36 @@ export function normalizeYearIdentifier(
   const sequence = numbers.length > 1 ? Number(numbers[numbers.length - 1]) : fallbackSequence;
   return formatYearIdentifier(prefix, year, sequence);
 }
+
+export function nextUniqueYearIdentifier(
+  records: Array<{ id?: string; ref?: string; year?: number }>,
+  prefix: 'AE',
+  year: number
+): string {
+  const safeYear = Number.isInteger(year) ? year : new Date().getUTCFullYear();
+  const existingRefs = new Set<string>();
+  let maxSeq = 0;
+
+  for (const record of records) {
+    for (const raw of [record.ref, record.id]) {
+      if (!raw) continue;
+      const trimmed = raw.trim();
+      existingRefs.add(trimmed.toUpperCase());
+      const match = trimmed.match(new RegExp(`^(?:${prefix}|AUD)-(${safeYear})-(\\d+)$`, 'i'));
+      if (match) {
+        existingRefs.add(formatYearIdentifier(prefix, safeYear, Number(match[2])).toUpperCase());
+        existingRefs.add(`AUD-${safeYear}-${String(Number(match[2])).padStart(3, '0')}`.toUpperCase());
+        if (Number(match[2]) > maxSeq) maxSeq = Number(match[2]);
+      }
+    }
+  }
+
+  let seq = maxSeq + 1;
+  while (
+    existingRefs.has(formatYearIdentifier(prefix, safeYear, seq).toUpperCase()) ||
+    existingRefs.has(`AUD-${safeYear}-${String(seq).padStart(3, '0')}`.toUpperCase())
+  ) {
+    seq += 1;
+  }
+  return formatYearIdentifier(prefix, safeYear, seq);
+}

@@ -313,6 +313,8 @@ export type AuditStatus = string;
 export interface AuditDivisionRiskScale {
   id: string;
   name: string;
+  minScore?: number;
+  maxScore?: number;
   highMinScore: number;
   mediumMinScore: number;
   highCycleMonths: number;
@@ -324,6 +326,15 @@ export interface AuditDivisionRiskScale {
   addedBy?: string;
   modifiedBy?: string;
   modifiedAt?: string;
+}
+
+export interface AuditorDivisionAssignment {
+  auditorEmail: string;
+  auditorName: string;
+  divisionIds: string[];
+  limitAccessToDivisions: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface WorkingNote {

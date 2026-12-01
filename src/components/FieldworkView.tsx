@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { ModalPortal } from './ModalPortal';
 import {
   AuditEngagement,
   AuditFile,
@@ -14,7 +15,7 @@ import {
   sanitizeText,
   validateFileUpload,
 } from '../utils/security';
-import { fetchMasterData } from '../utils/db';
+import { fetchActiveMasterData } from '../utils/db';
 import { formatDateForDisplay, toDateInputValue } from '../utils/date';
 import { formatIdentifier, normalizeLegacyIdentifier } from '../utils/identifiers';
 
@@ -136,19 +137,19 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
   const [fndLinkedNote, setFndLinkedNote] = useState('');
 
   useEffect(() => {
-    fetchMasterData('finding_severities', DEFAULT_FINDING_SEVERITIES).then((severities) => {
+    fetchActiveMasterData('finding_severities', DEFAULT_FINDING_SEVERITIES).then((severities) => {
       if (severities.length > 0) {
         setFindingSeverities(severities);
         setFndSeverity((current) => severities.includes(current) ? current : severities[0]);
       }
     });
-    fetchMasterData('finding_categories', DEFAULT_FINDING_CATEGORIES).then((categories) => {
+    fetchActiveMasterData('finding_categories', DEFAULT_FINDING_CATEGORIES).then((categories) => {
       if (categories.length > 0) {
         setFindingCategories(categories);
         setFndCategory((current) => categories.includes(current) ? current : categories[0]);
       }
     });
-    fetchMasterData('report_ratings', DEFAULT_REPORT_RATINGS).then((ratings) => {
+    fetchActiveMasterData('report_ratings', DEFAULT_REPORT_RATINGS).then((ratings) => {
       if (ratings.length > 0) setReportRatings(ratings);
     });
   }, []);
@@ -259,52 +260,46 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
 
     return (
       <div className="space-y-4">
-        {/* Working As Card */}
-        <div className="bg-white rounded-lg border border-slate-200/90 shadow-2xs px-6 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          {canSimulateRole ? (
-          <div className="flex-1 max-w-md">
-            <label
-              htmlFor="working-as-select"
-              className="block text-[11.5px] font-semibold text-slate-600 mb-1.5"
-            >
-              Working as
-            </label>
-            <select
-              id="working-as-select"
-              value={currentUser.id}
-              onChange={(e) => {
-                const found = userProfiles.find((u) => u.id === e.target.value);
-                if (found) onChangeUser(found);
-              }}
-              className="w-full px-3.5 py-2 bg-white border border-slate-300 rounded-md text-[13px] font-medium text-slate-900 focus:outline-none focus:border-[#542D84]"
-            >
-              {userProfiles.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name} – {u.roleTitle}
-                </option>
-              ))}
-            </select>
-          </div>
-          ) : (
-            <div className="text-xs text-slate-600">
-              Working as <strong className="text-slate-900">{currentUser.name}</strong>
+        {/* Preview User Switcher — only shown when admin is in preview/simulation mode */}
+        {canSimulateRole && (
+          <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs px-5 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex-1 max-w-md">
+              <label
+                htmlFor="working-as-select"
+                className="block text-[11.5px] font-semibold text-slate-600 dark:text-purple-200/80 mb-1"
+              >
+                Previewing fieldwork as
+              </label>
+              <select
+                id="working-as-select"
+                value={currentUser.id}
+                onChange={(e) => {
+                  const found = userProfiles.find((u) => u.id === e.target.value);
+                  if (found) onChangeUser(found);
+                }}
+                className="w-full px-3.5 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-[13px] font-medium text-slate-900 dark:text-purple-50 focus:outline-none focus:border-[#542D84]"
+              >
+                {userProfiles.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name} – {u.roleTitle}
+                  </option>
+                ))}
+              </select>
             </div>
-          )}
-          <p className="text-xs text-slate-600 md:max-w-md leading-relaxed">
-            {canSimulateRole
-              ? "Testing only: switch the simulated user to preview role-specific views and actions."
-              : "Your authenticated profile is recorded on saves, reviews, and uploads."}
-          </p>
-        </div>
+            <p className="text-xs text-slate-500 dark:text-purple-300/75 md:max-w-md leading-relaxed">
+              Preview mode: switch user to test role-specific fieldwork queues and review permissions.
+            </p>
+          </div>
+        )}
 
         {/* My Queue Card matching Audit-Management-System (4).png */}
-        <div className="bg-white rounded-lg border border-slate-200/90 shadow-2xs p-6">
+        <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
           <div className="flex items-start justify-between gap-4">
             <div>
-              <h2 className="text-[18px] font-bold text-slate-900 tracking-tight">
+              <h2 className="text-[18px] font-bold text-slate-900 dark:text-purple-50 tracking-tight">
                 My queue
               </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
                 Items waiting for you as reviewer, and your items returned with comments.
               </p>
             </div>
@@ -317,14 +312,14 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
           <div className="mt-4 overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                <tr className="border-b border-slate-200/85 dark:border-purple-300/15 text-[11px] font-semibold text-slate-500 dark:text-purple-300/75 uppercase tracking-wider">
                   <th className="py-2.5 pr-4">ITEM</th>
                   <th className="py-2.5 px-4">AUDIT</th>
                   <th className="py-2.5 px-4">STATUS</th>
                   <th className="py-2.5 pl-4">UPDATED</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200/80 text-[13px]">
+              <tbody className="divide-y divide-slate-200/70 dark:divide-purple-300/10 text-[13px]">
                 {queueItems.map(({ note, engagement }) => (
                   <tr
                     key={note.id}
@@ -335,16 +330,16 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     }}
                     className="hover:bg-purple-50/40 transition-colors cursor-pointer"
                   >
-                    <td className="py-3.5 pr-4 font-semibold text-slate-900">
+                    <td className="py-3.5 pr-4 font-semibold text-slate-900 dark:text-purple-50">
                       <span className="font-mono-tabular">{note.ref}</span> {note.title}
                     </td>
-                    <td className="py-3.5 px-4 text-slate-700">
+                    <td className="py-3.5 px-4 text-slate-700 dark:text-purple-200">
                       <span className="font-mono-tabular">{engagement.ref}</span>{' '}
                       {engagement.title}
                     </td>
                     <td className="py-3.5 px-4">
                       {note.status === 'For independent review' ? (
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#E4DDF8] text-[#492785]">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#E4DDF8] dark:bg-purple-500/25 text-[#492785] dark:text-purple-300">
                           <span className="w-1.5 h-1.5 rounded-full bg-[#492785]" />
                           For independent review
                         </span>
@@ -355,7 +350,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                         </span>
                       )}
                     </td>
-                    <td className="py-3.5 pl-4 font-mono-tabular text-xs text-slate-700">
+                    <td className="py-3.5 pl-4 font-mono-tabular text-xs text-slate-700 dark:text-purple-200">
                       {note.updatedAt}
                     </td>
                   </tr>
@@ -363,7 +358,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
 
                 {queueItems.length === 0 && (
                   <tr>
-                    <td colSpan={4} className="py-6 text-center text-xs text-slate-500">
+                    <td colSpan={4} className="py-6 text-center text-xs text-slate-500 dark:text-purple-300/75">
                       All review items in your queue have been cleared.
                     </td>
                   </tr>
@@ -374,18 +369,18 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
         </div>
 
         {/* Ongoing Audits Card matching Audit-Management-System (4).png */}
-        <div className="bg-white rounded-lg border border-slate-200/90 shadow-2xs p-6">
+        <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <h2 className="text-[18px] font-bold text-slate-900 tracking-tight">
+              <h2 className="text-[18px] font-bold text-slate-900 dark:text-purple-50 tracking-tight">
                 Ongoing audits
               </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
                 Audits in fieldwork or reporting, and scheduled audits whose notification
                 letter is sent and team memo signed.
               </p>
             </div>
-            <span className="text-xs text-slate-500 tabular-nums">
+            <span className="text-xs text-slate-500 dark:text-purple-300/75 tabular-nums">
               {engagements.filter((e) => e.status === 'Planned').length} other planned audits
             </span>
           </div>
@@ -402,11 +397,11 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                       onSelectEngagement(matchedEng);
                       onSelectSubTab('dashboard');
                     }}
-                    className="border border-slate-200/90 hover:border-[#542D84]/60 rounded-lg p-4 transition-all cursor-pointer bg-white hover:shadow-xs flex flex-col justify-between"
+                    className="border border-white/75 dark:border-purple-300/15 hover:border-[#542D84]/60 rounded-lg p-4 transition-all cursor-pointer bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:shadow-xs flex flex-col justify-between"
                   >
                     <div>
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono-tabular text-xs font-medium text-slate-600">
+                        <span className="font-mono-tabular text-xs font-medium text-slate-600 dark:text-purple-200/80">
                           {card.ref}
                         </span>
                         {card.status === 'Reporting' ? (
@@ -415,18 +410,18 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                             Reporting
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#E4DDF8] text-[#492785]">
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#E4DDF8] dark:bg-purple-500/25 text-[#492785] dark:text-purple-300">
                             <span className="w-1.5 h-1.5 rounded-full bg-[#492785]" />
                             In progress
                           </span>
                         )}
                       </div>
 
-                      <h3 className="text-[15px] font-bold text-slate-900 mt-2.5 leading-snug">
+                      <h3 className="text-[15px] font-bold text-slate-900 dark:text-purple-50 mt-2.5 leading-snug">
                         {card.title}
                       </h3>
 
-                      <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
+                      <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-1.5 leading-relaxed">
                         {card.meta}
                       </p>
 
@@ -437,23 +432,23 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                             style={{ width: `${card.progressPct}%` }}
                           />
                         </div>
-                        <div className="text-xs text-slate-500 mt-1.5 tabular-nums">
+                        <div className="text-xs text-slate-500 dark:text-purple-300/75 mt-1.5 tabular-nums">
                           {card.dayText}
                         </div>
                       </div>
 
-                      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-700 tabular-nums">
+                      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-700 dark:text-purple-200 tabular-nums">
                         <span>
-                          <strong className="font-bold text-slate-900">{card.notes}</strong> notes
+                          <strong className="font-bold text-slate-900 dark:text-purple-50">{card.notes}</strong> notes
                         </span>
                         <span>
-                          <strong className="font-bold text-slate-900">{card.findings}</strong> findings
+                          <strong className="font-bold text-slate-900 dark:text-purple-50">{card.findings}</strong> findings
                         </span>
                         <span>
-                          <strong className="font-bold text-slate-900">{card.inReview}</strong> in review
+                          <strong className="font-bold text-slate-900 dark:text-purple-50">{card.inReview}</strong> in review
                         </span>
                         <span>
-                          <strong className="font-bold text-slate-900">{card.files}</strong> files
+                          <strong className="font-bold text-slate-900 dark:text-purple-50">{card.files}</strong> files
                         </span>
                       </div>
 
@@ -465,7 +460,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                             >
                               {sev.count}
                             </span>
-                            <span className="text-slate-600">{sev.label}</span>
+                            <span className="text-slate-600 dark:text-purple-200/80">{sev.label}</span>
                           </span>
                         ))}
                       </div>
@@ -484,7 +479,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
               })}
             </div>
           ) : (
-            <div className="mt-5 py-10 text-center text-xs text-slate-500 bg-slate-50/70 rounded-md border border-dashed border-slate-200">
+            <div className="mt-5 py-10 text-center text-xs text-slate-500 dark:text-purple-300/75 bg-white/50 dark:bg-white/[0.04] rounded-md border border-dashed border-slate-200/85 dark:border-purple-300/15">
               No audits currently in fieldwork or reporting. Plan or launch an audit engagement from the Annual Plan to conduct fieldwork.
             </div>
           )}
@@ -680,13 +675,13 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
         <button
           type="button"
           onClick={() => onSelectEngagement(null)}
-          className="font-medium text-slate-700 hover:text-slate-950 flex items-center gap-1 cursor-pointer"
+          className="font-medium text-slate-700 dark:text-purple-200 hover:text-slate-950 flex items-center gap-1 cursor-pointer"
         >
           <span>← Ongoing audits</span>
         </button>
 
-        <div className="text-slate-600">
-          Working as <strong className="font-bold text-slate-900">{currentUser.name}</strong>{' '}
+        <div className="text-slate-600 dark:text-purple-200/80">
+          Working as <strong className="font-bold text-slate-900 dark:text-purple-50">{currentUser.name}</strong>{' '}
           <button
             type="button"
             onClick={() => {
@@ -702,14 +697,14 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
       </div>
 
       {securityBanner && (
-        <div className="px-4 py-2.5 bg-rose-50 border border-rose-300 rounded-md flex items-center justify-between text-xs text-rose-950">
+        <div className="px-4 py-2.5 bg-rose-50/90 dark:bg-rose-500/15 border border-rose-300 rounded-md flex items-center justify-between text-xs text-rose-950">
           <span>
             <strong>Security &amp; SoD Guardrail:</strong> {securityBanner}
           </span>
           <button
             type="button"
             onClick={() => setSecurityBanner(null)}
-            className="font-semibold text-rose-800 ml-4 cursor-pointer"
+            className="font-semibold text-rose-800 dark:text-rose-200 ml-4 cursor-pointer"
           >
             Dismiss
           </button>
@@ -717,7 +712,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
       )}
 
       {actionToast && (
-        <div className="px-4 py-2.5 bg-[#E4DDF8] border border-[#542D84]/30 rounded-md flex items-center justify-between text-xs text-[#492785] font-medium">
+        <div className="px-4 py-2.5 bg-[#E4DDF8] dark:bg-purple-500/25 border border-[#542D84]/30 rounded-md flex items-center justify-between text-xs text-[#492785] dark:text-purple-300 font-medium">
           <span>{actionToast}</span>
           <button
             type="button"
@@ -730,28 +725,37 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
       )}
 
       {/* Engagement Header Card */}
-      <div className="bg-white rounded-lg border border-slate-200/90 shadow-2xs p-6">
+      <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <div className="text-[11px] font-semibold tracking-[0.08em] text-slate-500 uppercase font-mono-tabular">
+            <div className="text-[11px] font-semibold tracking-[0.08em] text-slate-500 dark:text-purple-300/75 uppercase font-mono-tabular">
               {eng.ref} · {eng.category.toUpperCase()} · FIELDWORK
             </div>
-            <h2 className="text-[22px] font-bold text-slate-900 tracking-tight mt-0.5">
+            <h2 className="text-[22px] font-bold text-slate-900 dark:text-purple-50 tracking-tight mt-0.5">
               {eng.title}
             </h2>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowCockpitModal(true)}
-            className="px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold rounded-md border border-slate-300 transition-colors cursor-pointer"
-          >
-            Engagement cockpit
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onSelectEngagement(null)}
+              className="px-3.5 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 text-slate-700 dark:text-purple-200 text-xs font-semibold rounded-md border border-slate-300/90 dark:border-purple-300/25 transition-colors cursor-pointer"
+            >
+              ← All audits
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowCockpitModal(true)}
+              className="px-3.5 py-2 bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold rounded-md transition-colors cursor-pointer"
+            >
+              Engagement cockpit
+            </button>
+          </div>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-slate-600">
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#E4DDF8] text-[#492785]">
+        <div className="mt-3 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-slate-600 dark:text-purple-200/80">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#E4DDF8] dark:bg-purple-500/25 text-[#492785] dark:text-purple-300">
             <span className="w-1.5 h-1.5 rounded-full bg-[#492785]" />
             {eng.status}
           </span>
@@ -759,11 +763,11 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             {eng.entityName} · {eng.department}
           </span>
           <span>
-            AIC <strong className="text-slate-900 font-semibold">{eng.lead}</strong> · Head
+            AIC <strong className="text-slate-900 dark:text-purple-50 font-semibold">{eng.lead}</strong> · Head
             reviewer{' '}
-            <strong className="text-slate-900 font-semibold">{eng.headReviewer}</strong> ·
+            <strong className="text-slate-900 dark:text-purple-50 font-semibold">{eng.headReviewer}</strong> ·
             Independent reviewer{' '}
-            <strong className="text-slate-900 font-semibold">
+            <strong className="text-slate-900 dark:text-purple-50 font-semibold">
               {eng.independentReviewer}
             </strong>
           </span>
@@ -781,13 +785,13 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
               onClick={() => onSelectSubTab(st.id)}
               className={`px-3.5 py-2.5 text-[13px] border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 cursor-pointer ${
                 isActive
-                  ? 'border-slate-900 font-semibold text-slate-900'
-                  : 'border-transparent text-slate-600 hover:text-slate-900'
+                  ? 'border-slate-900 font-semibold text-slate-900 dark:text-purple-50'
+                  : 'border-transparent text-slate-600 dark:text-purple-200/80 hover:text-slate-900'
               }`}
             >
               <span>{st.label}</span>
               {typeof st.count === 'number' && (
-                <span className="px-1.5 py-0.2 bg-white/90 rounded-full text-[11px] font-mono-tabular font-semibold text-slate-700 border border-slate-300/80">
+                <span className="px-1.5 py-0.2 bg-white/90 rounded-full text-[11px] font-mono-tabular font-semibold text-slate-700 dark:text-purple-200 border border-slate-300/80">
                   {st.count}
                 </span>
               )}
@@ -802,15 +806,15 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
           {/* 6 KPI Summary Cards */}
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3.5">
             {/* 1. FIELDWORK */}
-            <div className="bg-white rounded-lg border border-slate-200/90 p-4 shadow-2xs flex flex-col justify-between">
+            <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 p-4 shadow-2xs flex flex-col justify-between">
               <div>
-                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-purple-300/75">
                   FIELDWORK
                 </div>
-                <div className="text-[26px] font-bold text-slate-900 font-mono-tabular leading-tight mt-1">
+                <div className="text-[26px] font-bold text-slate-900 dark:text-purple-50 font-mono-tabular leading-tight mt-1">
                   {eng.fieldworkPct}%
                 </div>
-                <div className="text-xs text-slate-500 mt-1 tabular-nums">
+                <div className="text-xs text-slate-500 dark:text-purple-300/75 mt-1 tabular-nums">
                   Day {eng.fieldworkDayCurrent} of {eng.fieldworkDayTotal}
                 </div>
               </div>
@@ -825,13 +829,13 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             {/* 2. TIMELINE ACTIVITIES */}
             <div
               onClick={() => setShowCockpitModal(true)}
-              className="bg-white rounded-lg border border-slate-200/90 hover:border-[#542D84]/50 p-4 shadow-2xs flex flex-col justify-between cursor-pointer"
+              className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 hover:border-[#542D84]/50 p-4 shadow-2xs flex flex-col justify-between cursor-pointer"
             >
               <div>
-                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-purple-300/75">
                   TIMELINE ACTIVITIES
                 </div>
-                <div className="text-[26px] font-bold text-slate-900 font-mono-tabular leading-tight mt-1">
+                <div className="text-[26px] font-bold text-slate-900 dark:text-purple-50 font-mono-tabular leading-tight mt-1">
                   {completedTimelineCount}/{totalTimelineCount}
                 </div>
               </div>
@@ -843,17 +847,17 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             {/* 3. WORKING NOTES */}
             <div
               onClick={() => onSelectSubTab('working-notes')}
-              className="bg-white rounded-lg border border-slate-200/90 hover:border-[#542D84]/50 p-4 shadow-2xs flex flex-col justify-between cursor-pointer"
+              className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 hover:border-[#542D84]/50 p-4 shadow-2xs flex flex-col justify-between cursor-pointer"
             >
               <div>
-                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-purple-300/75">
                   WORKING NOTES
                 </div>
-                <div className="text-[26px] font-bold text-slate-900 font-mono-tabular leading-tight mt-1">
+                <div className="text-[26px] font-bold text-slate-900 dark:text-purple-50 font-mono-tabular leading-tight mt-1">
                   {eng.workingNotes.length}
                 </div>
               </div>
-              <div className="text-xs text-slate-500 mt-2 tabular-nums leading-snug">
+              <div className="text-xs text-slate-500 dark:text-purple-300/75 mt-2 tabular-nums leading-snug">
                 {notesWithExceptions} with exceptions · {clearedNotes} cleared
               </div>
             </div>
@@ -861,17 +865,17 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             {/* 4. FINDINGS */}
             <div
               onClick={() => onSelectSubTab('findings')}
-              className="bg-white rounded-lg border border-slate-200/90 hover:border-[#542D84]/50 p-4 shadow-2xs flex flex-col justify-between cursor-pointer"
+              className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 hover:border-[#542D84]/50 p-4 shadow-2xs flex flex-col justify-between cursor-pointer"
             >
               <div>
-                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-purple-300/75">
                   FINDINGS
                 </div>
-                <div className="text-[26px] font-bold text-slate-900 font-mono-tabular leading-tight mt-1">
+                <div className="text-[26px] font-bold text-slate-900 dark:text-purple-50 font-mono-tabular leading-tight mt-1">
                   {eng.findings.length}
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600 mt-2 tabular-nums">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600 dark:text-purple-200/80 mt-2 tabular-nums">
                 <span className="px-1.5 py-0.5 rounded bg-[#B93829] text-white font-bold text-[11px]">
                   {criticalFindings}
                 </span>
@@ -890,17 +894,17 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             {/* 5. REVIEW QUEUE */}
             <div
               onClick={() => onSelectSubTab('review')}
-              className="bg-white rounded-lg border border-slate-200/90 hover:border-[#542D84]/50 p-4 shadow-2xs flex flex-col justify-between cursor-pointer"
+              className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 hover:border-[#542D84]/50 p-4 shadow-2xs flex flex-col justify-between cursor-pointer"
             >
               <div>
-                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-purple-300/75">
                   REVIEW QUEUE
                 </div>
                 <div className="text-[26px] font-bold text-[#B93829] font-mono-tabular leading-tight mt-1">
                   {pendingReviewNotes.length}
                 </div>
               </div>
-              <div className="text-xs text-slate-500 mt-2 tabular-nums leading-snug">
+              <div className="text-xs text-slate-500 dark:text-purple-300/75 mt-2 tabular-nums leading-snug">
                 {headReviewCount} head · {indReviewCount} independent · {returnedCount} returned
               </div>
             </div>
@@ -908,17 +912,17 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             {/* 6. FILES */}
             <div
               onClick={() => onSelectSubTab('files')}
-              className="bg-white rounded-lg border border-slate-200/90 hover:border-[#542D84]/50 p-4 shadow-2xs flex flex-col justify-between cursor-pointer"
+              className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 hover:border-[#542D84]/50 p-4 shadow-2xs flex flex-col justify-between cursor-pointer"
             >
               <div>
-                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-purple-300/75">
                   FILES
                 </div>
-                <div className="text-[26px] font-bold text-slate-900 font-mono-tabular leading-tight mt-1">
+                <div className="text-[26px] font-bold text-slate-900 dark:text-purple-50 font-mono-tabular leading-tight mt-1">
                   {eng.files.length}
                 </div>
               </div>
-              <div className="text-xs text-slate-500 mt-2 tabular-nums">
+              <div className="text-xs text-slate-500 dark:text-purple-300/75 mt-2 tabular-nums">
                 2 folders in use
               </div>
             </div>
@@ -927,20 +931,20 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
           {/* Needs Attention & Recent Activity Panels */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             {/* Left Panel: Needs attention (5 cols) */}
-            <div className="lg:col-span-5 bg-white rounded-lg border border-slate-200/90 shadow-2xs p-6">
-              <h3 className="text-[16px] font-bold text-slate-900">Needs attention</h3>
+            <div className="lg:col-span-5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
+              <h3 className="text-[16px] font-bold text-slate-900 dark:text-purple-50">Needs attention</h3>
 
-              <div className="mt-4 divide-y divide-slate-200/80">
+              <div className="mt-4 divide-y divide-slate-200/70 dark:divide-purple-300/10">
                 {pendingReviewNotes.map((wn, index) => (
                   <div
                     key={wn.id}
                     className="py-3.5 first:pt-0 flex items-center justify-between gap-3"
                   >
                     <div>
-                      <div className="text-[13px] font-medium text-slate-900">
+                      <div className="text-[13px] font-medium text-slate-900 dark:text-purple-50">
                         <span className="font-mono-tabular">{normalizeLegacyIdentifier(wn.ref, 'WP', index + 1)}</span> {wn.title}
                       </div>
-                      <div className="text-xs text-slate-500 mt-0.5">
+                      <div className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
                         {wn.status === 'For head review'
                           ? `Waiting for head review (${eng.headReviewer})`
                           : 'Waiting for independent review (reviewer to be assigned)'}
@@ -949,7 +953,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setSelectedNoteModal(wn)}
-                      className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold rounded border border-slate-300 transition-colors cursor-pointer shrink-0"
+                      className="px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 text-slate-800 dark:text-purple-100 text-xs font-semibold rounded border border-slate-300/90 dark:border-purple-300/25 transition-colors cursor-pointer shrink-0"
                     >
                       Open
                     </button>
@@ -957,23 +961,23 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                 ))}
 
                 {pendingReviewNotes.length === 0 && (
-                  <div className="py-3 text-xs text-slate-500">
+                  <div className="py-3 text-xs text-slate-500 dark:text-purple-300/75">
                     All working notes have been reviewed and cleared.
                   </div>
                 )}
               </div>
 
               {/* Past-due activities sub-section */}
-              <div className="mt-5 pt-4 border-t border-slate-200">
-                <h4 className="text-xs font-bold text-slate-900">Past-due activities</h4>
-                <div className="mt-3 divide-y divide-slate-200/80">
+              <div className="mt-5 pt-4 border-t border-slate-200/85 dark:border-purple-300/15">
+                <h4 className="text-xs font-bold text-slate-900 dark:text-purple-50">Past-due activities</h4>
+                <div className="mt-3 divide-y divide-slate-200/70 dark:divide-purple-300/10">
                   {pastDueActivities.map((act) => (
                     <div
                       key={act.id}
                       className="py-3 first:pt-0 flex items-center justify-between gap-2"
                     >
                       <div>
-                        <div className="text-[13px] text-slate-900 font-medium">
+                        <div className="text-[13px] text-slate-900 dark:text-purple-50 font-medium">
                           {act.name}
                         </div>
                         <div className="text-xs text-[#B93829] mt-0.5 tabular-nums">
@@ -983,14 +987,14 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onCompleteActivity(eng.id, act.id)}
-                        className="px-2.5 py-1 bg-slate-100 hover:bg-purple-50 text-slate-700 hover:text-[#542D84] rounded text-[11px] font-semibold cursor-pointer shrink-0"
+                        className="px-2.5 py-1 bg-purple-100/55 dark:bg-white/[0.08] hover:bg-purple-100/60 dark:hover:bg-purple-500/20 text-slate-700 dark:text-purple-200 hover:text-[#542D84] rounded text-[11px] font-semibold cursor-pointer shrink-0"
                       >
                         Mark done
                       </button>
                     </div>
                   ))}
                   {pastDueActivities.length === 0 && (
-                    <div className="py-2 text-xs text-emerald-700 font-medium">
+                    <div className="py-2 text-xs text-emerald-700 dark:text-emerald-300 font-medium">
                       No past-due timeline activities.
                     </div>
                   )}
@@ -999,29 +1003,29 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             </div>
 
             {/* Right Panel: Recent activity (7 cols) */}
-            <div className="lg:col-span-7 bg-white rounded-lg border border-slate-200/90 shadow-2xs p-6">
+            <div className="lg:col-span-7 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
               <div className="flex items-center justify-between">
-                <h3 className="text-[16px] font-bold text-slate-900">Recent activity</h3>
+                <h3 className="text-[16px] font-bold text-slate-900 dark:text-purple-50">Recent activity</h3>
                 <button
                   type="button"
                   onClick={() => onSelectSubTab('audit-trail')}
-                  className="text-xs font-semibold text-slate-800 hover:text-[#542D84] cursor-pointer"
+                  className="text-xs font-semibold text-slate-800 dark:text-purple-100 hover:text-[#542D84] cursor-pointer"
                 >
                   Full audit trail
                 </button>
               </div>
 
-              <div className="mt-4 divide-y divide-slate-200/80">
+              <div className="mt-4 divide-y divide-slate-200/70 dark:divide-purple-300/10">
                 {eng.activityLog.map((log) => (
                   <div key={log.id} className="py-3 first:pt-0">
-                    <div className="text-[11.5px] font-mono-tabular text-slate-500">
+                    <div className="text-[11.5px] font-mono-tabular text-slate-500 dark:text-purple-300/75">
                       {log.timestamp} · {log.actor}
                     </div>
-                    <div className="text-[13.5px] font-medium text-slate-900 mt-0.5">
+                    <div className="text-[13.5px] font-medium text-slate-900 dark:text-purple-50 mt-0.5">
                       {log.action}
                     </div>
                     {log.detail && (
-                      <div className="text-xs text-slate-500 mt-0.5">{log.detail}</div>
+                      <div className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">{log.detail}</div>
                     )}
                   </div>
                 ))}
@@ -1033,13 +1037,13 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
 
       {/* SUB-TAB 2: WORKING NOTES */}
       {activeSubTab === 'working-notes' && (
-        <div className="bg-white rounded-lg border border-slate-200/90 shadow-2xs p-6 space-y-4">
+        <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
-              <h3 className="text-[18px] font-bold text-slate-900">
+              <h3 className="text-[18px] font-bold text-slate-900 dark:text-purple-50">
                 Working notes &amp; control testing ({eng.workingNotes.length})
               </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
                 Stage 02 Fieldwork workpapers — walkthroughs, sample testing, exceptions, and 3-tier supervisory sign-off.
               </p>
             </div>
@@ -1048,7 +1052,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                 aria-label="Filter working notes"
                 value={noteFilter}
                 onChange={(e) => setNoteFilter(e.target.value)}
-                className="px-3 py-1.5 bg-white border border-slate-300 rounded-md text-xs font-medium text-slate-800"
+                className="px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs font-medium text-slate-800 dark:text-purple-100"
               >
                 <option value="All">All notes ({eng.workingNotes.length})</option>
                 <option value="For independent review">For independent review</option>
@@ -1067,7 +1071,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             </div>
           </div>
 
-          <div className="divide-y divide-slate-200 border-t border-slate-200">
+          <div className="divide-y divide-slate-200/70 dark:divide-purple-300/10 border-t border-slate-200/85 dark:border-purple-300/15">
             {filteredNotes.map((wn) => (
               <div
                 key={wn.id}
@@ -1075,41 +1079,41 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
               >
                 <div className="space-y-1.5 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono-tabular text-xs font-bold px-2 py-0.5 bg-slate-100 rounded text-slate-800">
+                    <span className="font-mono-tabular text-xs font-bold px-2 py-0.5 bg-purple-100/55 dark:bg-white/[0.08] rounded text-slate-800 dark:text-purple-100">
                       {wn.ref}
                     </span>
-                    <span className="text-[15px] font-bold text-slate-900">{wn.title}</span>
+                    <span className="text-[15px] font-bold text-slate-900 dark:text-purple-50">{wn.title}</span>
                     {wn.hasException ? (
                       <span className="px-2 py-0.5 rounded bg-rose-100 text-[#B93829] text-[11px] font-bold">
                         Exception noted
                       </span>
                     ) : (
-                      <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 text-[11px] font-semibold">
+                      <span className="px-2 py-0.5 rounded bg-emerald-50/90 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold">
                         No exception
                       </span>
                     )}
                   </div>
-                  <div className="text-xs text-slate-500">
-                    Control Area: <strong className="text-slate-700">{wn.controlArea}</strong> ·
-                    Prepared by <strong className="text-slate-700">{wn.author}</strong> · Updated{' '}
+                  <div className="text-xs text-slate-500 dark:text-purple-300/75">
+                    Control Area: <strong className="text-slate-700 dark:text-purple-200">{wn.controlArea}</strong> ·
+                    Prepared by <strong className="text-slate-700 dark:text-purple-200">{wn.author}</strong> · Updated{' '}
                     <span className="font-mono-tabular">{wn.updatedAt}</span>
                   </div>
-                  <div className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-3 bg-slate-50/90 p-3 rounded-md border border-slate-200/80 text-xs">
+                  <div className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-3 bg-slate-50/90 p-3 rounded-md border border-slate-200/80 dark:border-purple-300/15 text-xs">
                     <div>
-                      <span className="font-semibold text-slate-800 block mb-0.5">
+                      <span className="font-semibold text-slate-800 dark:text-purple-100 block mb-0.5">
                         Walkthrough &amp; Testing Procedure:
                       </span>
-                      <span className="text-slate-600 leading-relaxed">
+                      <span className="text-slate-600 dark:text-purple-200/80 leading-relaxed">
                         {wn.testingProcedure}
                       </span>
                     </div>
                     <div>
-                      <span className="font-semibold text-slate-800 block mb-0.5">
+                      <span className="font-semibold text-slate-800 dark:text-purple-100 block mb-0.5">
                         Test Result &amp; Conclusion:
                       </span>
-                      <span className="text-slate-700 leading-relaxed">{wn.conclusion}</span>
+                      <span className="text-slate-700 dark:text-purple-200 leading-relaxed">{wn.conclusion}</span>
                       {wn.reviewerComments && (
-                        <div className="mt-1.5 pt-1.5 border-t border-slate-200 text-[#492785] font-medium">
+                        <div className="mt-1.5 pt-1.5 border-t border-slate-200/85 dark:border-purple-300/15 text-[#492785] dark:text-purple-300 font-medium">
                           Reviewer comment: {wn.reviewerComments}
                         </div>
                       )}
@@ -1125,8 +1129,8 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                         : wn.status === 'For head review'
                         ? 'bg-[#DCE8FB] text-[#1D4ED8]'
                         : wn.status === 'Returned'
-                        ? 'bg-amber-100 text-amber-900'
-                        : 'bg-slate-200 text-slate-800'
+                        ? 'bg-amber-100 text-amber-900 dark:text-amber-200'
+                        : 'bg-slate-200 text-slate-800 dark:text-purple-100'
                     }`}
                   >
                     {wn.status}
@@ -1143,7 +1147,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                           setShowNewFindingModal(true);
                           onSelectSubTab('findings');
                         }}
-                        className="px-2.5 py-1.5 bg-white hover:bg-purple-50 border border-[#542D84]/40 text-[#542D84] rounded text-xs font-semibold cursor-pointer"
+                        className="px-2.5 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-100/60 dark:hover:bg-purple-500/20 border border-[#542D84]/40 text-[#542D84] dark:text-purple-300 rounded text-xs font-semibold cursor-pointer"
                       >
                         + Escalate to finding
                       </button>
@@ -1151,7 +1155,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setSelectedNoteModal(wn)}
-                      className="px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 rounded text-xs font-semibold text-slate-800 cursor-pointer"
+                      className="px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 border border-slate-300/90 dark:border-purple-300/25 rounded text-xs font-semibold text-slate-800 dark:text-purple-100 cursor-pointer"
                     >
                       Open &amp; review
                     </button>
@@ -1165,13 +1169,13 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
 
       {/* SUB-TAB 3: FINDINGS */}
       {activeSubTab === 'findings' && (
-        <div className="bg-white rounded-lg border border-slate-200/90 shadow-2xs p-6 space-y-4">
+        <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
-              <h3 className="text-[18px] font-bold text-slate-900">
+              <h3 className="text-[18px] font-bold text-slate-900 dark:text-purple-50">
                 Audit findings &amp; 5-C observations ({eng.findings.length})
               </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
                 Stage 03 Findings &amp; Report observations (Condition, Criteria, Cause, Effect, Recommendation) linked to fieldwork working notes.
               </p>
             </div>
@@ -1179,7 +1183,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
               <button
                 type="button"
                 onClick={() => onSelectSubTab('report')}
-                className="px-3 py-2 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-semibold rounded-md cursor-pointer"
+                className="px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 text-slate-800 dark:text-purple-100 border border-slate-300/90 dark:border-purple-300/25 text-xs font-semibold rounded-md cursor-pointer"
               >
                 View draft report &amp; annex
               </button>
@@ -1197,7 +1201,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             {eng.findings.map((fnd) => (
               <div
                 key={fnd.id}
-                className="border border-slate-200 rounded-lg p-5 space-y-3 hover:border-slate-300 transition-colors"
+                className="border border-slate-200/85 dark:border-purple-300/15 rounded-lg p-5 space-y-3 hover:border-slate-300 transition-colors"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1212,47 +1216,47 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     >
                       {fnd.severity}
                     </span>
-                    <span className="font-mono-tabular text-xs font-bold text-slate-600">
+                    <span className="font-mono-tabular text-xs font-bold text-slate-600 dark:text-purple-200/80">
                       {fnd.ref}
                     </span>
-                    <span className="px-2 py-0.5 bg-slate-100 rounded text-[11px] font-mono-tabular text-slate-700">
+                    <span className="px-2 py-0.5 bg-purple-100/55 dark:bg-white/[0.08] rounded text-[11px] font-mono-tabular text-slate-700 dark:text-purple-200">
                       Linked: {fnd.linkedNoteRef}
                     </span>
-                    <h4 className="text-[15px] font-bold text-slate-900">{fnd.title}</h4>
+                    <h4 className="text-[15px] font-bold text-slate-900 dark:text-purple-50">{fnd.title}</h4>
                   </div>
-                  <span className="text-xs font-semibold text-[#492785] bg-[#E4DDF8] px-2.5 py-0.5 rounded-full">
+                  <span className="text-xs font-semibold text-[#492785] dark:text-purple-300 bg-[#E4DDF8] dark:bg-purple-500/25 px-2.5 py-0.5 rounded-full">
                     {fnd.status}
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-slate-700 bg-slate-50 p-3.5 rounded-md border border-slate-200/80">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-slate-700 dark:text-purple-200 bg-white/55 dark:bg-white/[0.04] p-3.5 rounded-md border border-slate-200/80 dark:border-purple-300/15">
                   <div>
-                    <strong className="text-slate-900 block">1. Condition (What was found):</strong>
+                    <strong className="text-slate-900 dark:text-purple-50 block">1. Condition (What was found):</strong>
                     {fnd.condition}
                   </div>
                   <div>
-                    <strong className="text-slate-900 block">2. Criteria (Policy / Standard):</strong>
+                    <strong className="text-slate-900 dark:text-purple-50 block">2. Criteria (Policy / Standard):</strong>
                     {fnd.criteria}
                   </div>
                   <div>
-                    <strong className="text-slate-900 block">3. Cause (Root cause):</strong>
+                    <strong className="text-slate-900 dark:text-purple-50 block">3. Cause (Root cause):</strong>
                     {fnd.cause}
                   </div>
                   <div>
-                    <strong className="text-slate-900 block">4. Effect / Risk Impact:</strong>
+                    <strong className="text-slate-900 dark:text-purple-50 block">4. Effect / Risk Impact:</strong>
                     {fnd.effect}
                   </div>
-                  <div className="md:col-span-2 pt-1 border-t border-slate-200/80">
-                    <strong className="text-slate-900">5. Audit Recommendation:</strong>{' '}
+                  <div className="md:col-span-2 pt-1 border-t border-slate-200/80 dark:border-purple-300/15">
+                    <strong className="text-slate-900 dark:text-purple-50">5. Audit Recommendation:</strong>{' '}
                     {fnd.recommendation}
                   </div>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
-                  <div className="text-slate-600">
-                    Action Owner: <strong className="text-slate-900">{fnd.owner}</strong> ·
+                  <div className="text-slate-600 dark:text-purple-200/80">
+                    Action Owner: <strong className="text-slate-900 dark:text-purple-50">{fnd.owner}</strong> ·
                     Target Remediation Date:{' '}
-                    <strong className="font-mono-tabular text-slate-900">{fnd.targetDate}</strong>
+                    <strong className="font-mono-tabular text-slate-900 dark:text-purple-50">{fnd.targetDate}</strong>
                   </div>
                   <div className="flex items-center gap-2">
                     <button
@@ -1264,7 +1268,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                         setPlanResponseInput(fnd.recommendation);
                         onSelectSubTab('auditee');
                       }}
-                      className="px-3 py-1 bg-white hover:bg-slate-50 border border-slate-300 rounded font-semibold text-slate-700 cursor-pointer"
+                      className="px-3 py-1 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 border border-slate-300/90 dark:border-purple-300/25 rounded font-semibold text-slate-700 dark:text-purple-200 cursor-pointer"
                     >
                       Manage action plan (Stage 04)
                     </button>
@@ -1281,77 +1285,77 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
         <div className="space-y-4">
           {/* Review Summary KPI Row */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-            <div className="bg-white rounded-lg border border-slate-200/90 p-4 shadow-2xs">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+            <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 p-4 shadow-2xs">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-purple-300/75">
                 INDEPENDENT REVIEW QUEUE
               </div>
-              <div className="text-2xl font-bold text-slate-900 font-mono-tabular mt-1">
+              <div className="text-2xl font-bold text-slate-900 dark:text-purple-50 font-mono-tabular mt-1">
                 {indReviewCount}
               </div>
-              <div className="text-xs text-slate-500 mt-1">
+              <div className="text-xs text-slate-500 dark:text-purple-300/75 mt-1">
                 Reviewer: {eng.independentReviewer}
               </div>
             </div>
-            <div className="bg-white rounded-lg border border-slate-200/90 p-4 shadow-2xs">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+            <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 p-4 shadow-2xs">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-purple-300/75">
                 HEAD REVIEW QUEUE
               </div>
               <div className="text-2xl font-bold text-[#1D4ED8] font-mono-tabular mt-1">
                 {headReviewCount}
               </div>
-              <div className="text-xs text-slate-500 mt-1">
+              <div className="text-xs text-slate-500 dark:text-purple-300/75 mt-1">
                 Head Reviewer: {eng.headReviewer}
               </div>
             </div>
-            <div className="bg-white rounded-lg border border-slate-200/90 p-4 shadow-2xs">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+            <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 p-4 shadow-2xs">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-purple-300/75">
                 CLEARED WORKPAPERS
               </div>
               <div className="text-2xl font-bold text-[#1E6339] font-mono-tabular mt-1">
                 {clearedNotes}/{eng.workingNotes.length}
               </div>
-              <div className="text-xs text-slate-500 mt-1">
+              <div className="text-xs text-slate-500 dark:text-purple-300/75 mt-1">
                 Ready for final report sign-off
               </div>
             </div>
           </div>
 
-          <div className="bg-white rounded-lg border border-slate-200/90 shadow-2xs p-6">
+          <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-[17px] font-bold text-slate-900">
+                <h3 className="text-[17px] font-bold text-slate-900 dark:text-purple-50">
                   Supervisory Review Queue ({pendingReviewNotes.length})
                 </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
                   Working papers awaiting Head Reviewer ({eng.headReviewer}) or Independent Reviewer sign-off. Segregation of Duties prevents self-approval when RBAC is active.
                 </p>
               </div>
-              <span className="px-2.5 py-1 rounded-full bg-[#E4DDF8] text-[#492785] text-xs font-semibold">
+              <span className="px-2.5 py-1 rounded-full bg-[#E4DDF8] dark:bg-purple-500/25 text-[#492785] dark:text-purple-300 text-xs font-semibold">
                 Reviewer: {currentUser.name} ({currentUser.roleTitle})
               </span>
             </div>
 
-            <div className="mt-4 divide-y divide-slate-200">
+            <div className="mt-4 divide-y divide-slate-200/70 dark:divide-purple-300/10">
               {pendingReviewNotes.map((wn) => (
                 <div
                   key={wn.id}
                   className="py-4 flex flex-wrap items-center justify-between gap-4"
                 >
                   <div>
-                    <div className="text-sm font-bold text-slate-900">
+                    <div className="text-sm font-bold text-slate-900 dark:text-purple-50">
                       <span className="font-mono-tabular">{wn.ref}</span> {wn.title}
                     </div>
-                    <div className="text-xs text-slate-600 mt-0.5">
+                    <div className="text-xs text-slate-600 dark:text-purple-200/80 mt-0.5">
                       Stage: <strong>{wn.status}</strong> · Prepared by: <strong>{wn.author}</strong> · Control Area: {wn.controlArea}
                     </div>
-                    <div className="text-xs text-slate-500 mt-1">{wn.conclusion}</div>
+                    <div className="text-xs text-slate-500 dark:text-purple-300/75 mt-1">{wn.conclusion}</div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {wn.status === 'For independent review' && (
                       <button
                         type="button"
                         onClick={() => handleReviewAction(wn, 'For head review')}
-                        className="px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-semibold rounded cursor-pointer"
+                        className="px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 border border-slate-300/90 dark:border-purple-300/25 text-slate-800 dark:text-purple-100 text-xs font-semibold rounded cursor-pointer"
                       >
                         Pass to Head Review
                       </button>
@@ -1366,7 +1370,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setSelectedNoteModal(wn)}
-                      className="px-3 py-1.5 bg-white border border-slate-300 text-slate-800 text-xs font-semibold rounded cursor-pointer"
+                      className="px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 text-slate-800 dark:text-purple-100 text-xs font-semibold rounded cursor-pointer"
                     >
                       Inspect &amp; comment
                     </button>
@@ -1374,7 +1378,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                 </div>
               ))}
               {pendingReviewNotes.length === 0 && (
-                <div className="py-6 text-center text-xs text-slate-500">
+                <div className="py-6 text-center text-xs text-slate-500 dark:text-purple-300/75">
                   All working notes in this engagement have been cleared.
                 </div>
               )}
@@ -1387,13 +1391,13 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
       {activeSubTab === 'auditee' && (
         <div className="space-y-4">
           {/* Card 1: Stage 04 Agreed Action Plans & Management Responses */}
-          <div className="bg-white rounded-lg border border-slate-200/90 shadow-2xs p-6">
+          <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-[18px] font-bold text-slate-900">
+                <h3 className="text-[18px] font-bold text-slate-900 dark:text-purple-50">
                   Stage 04 · Auditee Action Plans &amp; Management Responses ({eng.findings.length})
                 </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
                   Business unit owners commit to corrective action plans, responsible officers, and target completion dates before final report issuance.
                 </p>
               </div>
@@ -1414,7 +1418,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             <div className="mt-4 overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
-                  <tr className="border-b border-slate-200 text-slate-500 uppercase">
+                  <tr className="border-b border-slate-200/85 dark:border-purple-300/15 text-slate-500 dark:text-purple-300/75 uppercase">
                     <th className="py-2.5 pr-3">FINDING &amp; RECOMMENDATION</th>
                     <th className="py-2.5 px-3">ACTION OWNER</th>
                     <th className="py-2.5 px-3">TARGET DATE</th>
@@ -1422,21 +1426,21 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     <th className="py-2.5 pl-3 text-right">ACTION</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-200">
+                <tbody className="divide-y divide-slate-200/70 dark:divide-purple-300/10">
                   {eng.findings.map((f) => (
                     <tr key={f.id}>
                       <td className="py-3.5 pr-3">
-                        <div className="font-bold text-slate-900">
+                        <div className="font-bold text-slate-900 dark:text-purple-50">
                           <span className="font-mono-tabular">{f.ref}</span> — {f.title}
                         </div>
-                        <div className="text-slate-500 mt-0.5">{f.recommendation}</div>
+                        <div className="text-slate-500 dark:text-purple-300/75 mt-0.5">{f.recommendation}</div>
                       </td>
-                      <td className="py-3.5 px-3 font-medium text-slate-800">{f.owner}</td>
-                      <td className="py-3.5 px-3 font-mono-tabular text-slate-800">
+                      <td className="py-3.5 px-3 font-medium text-slate-800 dark:text-purple-100">{f.owner}</td>
+                      <td className="py-3.5 px-3 font-mono-tabular text-slate-800 dark:text-purple-100">
                         {f.targetDate}
                       </td>
                       <td className="py-3.5 px-3">
-                        <span className="px-2.5 py-0.5 rounded-full bg-[#E4DDF8] text-[#492785] font-semibold">
+                        <span className="px-2.5 py-0.5 rounded-full bg-[#E4DDF8] dark:bg-purple-500/25 text-[#492785] dark:text-purple-300 font-semibold">
                           {f.status}
                         </span>
                       </td>
@@ -1449,7 +1453,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                             setPlanDateInput(toDateInputValue(f.targetDate));
                             setPlanResponseInput(f.recommendation);
                           }}
-                          className="px-2.5 py-1 bg-white hover:bg-slate-50 border border-slate-300 rounded font-semibold text-slate-800 cursor-pointer"
+                          className="px-2.5 py-1 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 border border-slate-300/90 dark:border-purple-300/25 rounded font-semibold text-slate-800 dark:text-purple-100 cursor-pointer"
                         >
                           Update response
                         </button>
@@ -1461,24 +1465,24 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             </div>
 
             {editingFindingPlan && (
-              <div className="mt-4 p-4 bg-slate-50 rounded-md border border-slate-200 space-y-3 text-xs">
-                <div className="font-bold text-slate-900">
+              <div className="mt-4 p-4 bg-white/55 dark:bg-white/[0.04] rounded-md border border-slate-200/85 dark:border-purple-300/15 space-y-3 text-xs">
+                <div className="font-bold text-slate-900 dark:text-purple-50">
                   Update Auditee Management Response — {editingFindingPlan.ref} ({editingFindingPlan.title})
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                       Action Owner (Unit Head)
                     </label>
                     <input
                       type="text"
                       value={planOwnerInput}
                       onChange={(e) => setPlanOwnerInput(e.target.value)}
-                      className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded"
+                      className="w-full px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded"
                     />
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                       Target Completion Date
                     </label>
                     <input
@@ -1486,11 +1490,11 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                       required
                       value={planDateInput}
                       onChange={(e) => setPlanDateInput(e.target.value)}
-                      className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded"
+                      className="w-full px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded"
                     />
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">
+                    <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                       Commitment Status
                     </label>
                     <div className="flex gap-2">
@@ -1515,7 +1519,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setEditingFindingPlan(null)}
-                        className="px-3 py-1.5 bg-white border border-slate-300 text-slate-700 font-semibold rounded cursor-pointer"
+                        className="px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 text-slate-700 dark:text-purple-200 font-semibold rounded cursor-pointer"
                       >
                         Cancel
                       </button>
@@ -1523,14 +1527,14 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                   </div>
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                     Agreed Corrective Action Plan Details
                   </label>
                   <input
                     type="text"
                     value={planResponseInput}
                     onChange={(e) => setPlanResponseInput(e.target.value)}
-                    className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded"
+                    className="w-full px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded"
                   />
                 </div>
               </div>
@@ -1538,29 +1542,29 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
           </div>
 
           {/* Card 2: Auditee Inquiries & PBC Document Requests */}
-          <div className="bg-white rounded-lg border border-slate-200/90 shadow-2xs p-6">
-            <h3 className="text-[17px] font-bold text-slate-900">
+          <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
+            <h3 className="text-[17px] font-bold text-slate-900 dark:text-purple-50">
               Auditee Inquiries &amp; PBC (Provided-by-Client) Requests ({inquiries.length})
             </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
               Item-level scoped requests dispatched via Power Automate Outlook flow FLW-04.
             </p>
 
-            <div className="mt-4 divide-y divide-slate-200 text-xs">
+            <div className="mt-4 divide-y divide-slate-200/70 dark:divide-purple-300/10 text-xs">
               {inquiries.map((inq) => (
                 <div
                   key={inq.id}
                   className="py-3 flex flex-wrap items-center justify-between gap-3"
                 >
                   <div>
-                    <div className="font-bold text-slate-900">
+                    <div className="font-bold text-slate-900 dark:text-purple-50">
                       <span className="font-mono-tabular">{inq.ref}</span> · {inq.subject}
                     </div>
-                    <div className="text-slate-500 mt-0.5">
+                    <div className="text-slate-500 dark:text-purple-300/75 mt-0.5">
                       Assigned to: <strong>{inq.assignedTo}</strong> · Due {inq.dueDate}
                     </div>
                     {inq.responseSummary && (
-                      <div className="text-slate-700 mt-1 bg-slate-50 px-2.5 py-1 rounded border border-slate-200">
+                      <div className="text-slate-700 dark:text-purple-200 mt-1 bg-white/55 dark:bg-white/[0.04] px-2.5 py-1 rounded border border-slate-200/85 dark:border-purple-300/15">
                         Auditee response: {inq.responseSummary}
                       </div>
                     )}
@@ -1572,7 +1576,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                           ? 'bg-[#DCEFE2] text-[#1E6339]'
                           : inq.status === 'Responded'
                           ? 'bg-[#DCE8FB] text-[#1D4ED8]'
-                          : 'bg-amber-100 text-amber-900'
+                          : 'bg-amber-100 text-amber-900 dark:text-amber-200'
                       }`}
                     >
                       {inq.status}
@@ -1598,7 +1602,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                             )
                           )
                         }
-                        className="px-2.5 py-1 bg-white hover:bg-slate-50 border border-slate-300 rounded font-semibold text-slate-800 cursor-pointer"
+                        className="px-2.5 py-1 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 border border-slate-300/90 dark:border-purple-300/25 rounded font-semibold text-slate-800 dark:text-purple-100 cursor-pointer"
                       >
                         {inq.status === 'Pending auditee' ? 'Submit response' : 'Verify (IA)'}
                       </button>
@@ -1608,20 +1612,20 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
               ))}
             </div>
 
-            <div className="mt-4 pt-3 border-t border-slate-200 flex flex-wrap items-center gap-2 text-xs">
+            <div className="mt-4 pt-3 border-t border-slate-200/85 dark:border-purple-300/15 flex flex-wrap items-center gap-2 text-xs">
               <input
                 type="text"
                 value={newInquirySubject}
                 onChange={(e) => setNewInquirySubject(e.target.value)}
                 placeholder="New auditee inquiry or document request..."
-                className="flex-1 min-w-[220px] px-3 py-2 border border-slate-300 rounded-md"
+                className="flex-1 min-w-[220px] px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
               />
               <input
                 type="text"
                 value={newInquiryAssignee}
                 onChange={(e) => setNewInquiryAssignee(e.target.value)}
                 placeholder="Assignee"
-                className="w-44 px-3 py-2 border border-slate-300 rounded-md"
+                className="w-44 px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
               />
               <button
                 type="button"
@@ -1653,14 +1657,14 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
 
       {/* SUB-TAB 6: FILES */}
       {activeSubTab === 'files' && (
-        <div className="bg-white rounded-lg border border-slate-200/90 shadow-2xs p-6 space-y-4">
+        <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
-              <h3 className="text-[18px] font-bold text-slate-900">
+              <h3 className="text-[18px] font-bold text-slate-900 dark:text-purple-50">
                 Controlled Workpaper Document Library ({eng.files.length} files · 2 folders in use)
               </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Stored in SharePoint Document Library <code className="bg-slate-100 px-1 py-0.5 rounded">EngagementWorkpapers/{eng.ref}</code> with OWASP file-extension allowlisting.
+              <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
+                Stored in SharePoint Document Library <code className="bg-purple-100/55 dark:bg-white/[0.08] px-1 py-0.5 rounded">EngagementWorkpapers/{eng.ref}</code> with OWASP file-extension allowlisting.
               </p>
             </div>
 
@@ -1674,7 +1678,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     className={`px-3 py-1.5 rounded-full text-xs font-medium border cursor-pointer ${
                       folderFilter === fld
                         ? 'bg-slate-900 text-white border-slate-900 font-semibold'
-                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                        : 'bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-slate-700 dark:text-purple-200 border-slate-300/90 dark:border-purple-300/25 hover:bg-purple-50/70 dark:hover:bg-white/10'
                     }`}
                   >
                     {fld}
@@ -1684,15 +1688,15 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             </div>
           </div>
 
-          <div className="divide-y divide-slate-200 text-xs border-t border-slate-200">
+          <div className="divide-y divide-slate-200/70 dark:divide-purple-300/10 text-xs border-t border-slate-200/85 dark:border-purple-300/15">
             {filteredFiles.map((fl) => (
               <div key={fl.id} className="py-3.5 flex items-center justify-between gap-4">
                 <div>
-                  <div className="font-bold text-slate-900 text-[13px]">{fl.name}</div>
-                  <div className="text-slate-500 mt-0.5">
-                    Folder: <strong className="text-slate-700">{fl.folder}</strong> · Size:{' '}
+                  <div className="font-bold text-slate-900 dark:text-purple-50 text-[13px]">{fl.name}</div>
+                  <div className="text-slate-500 dark:text-purple-300/75 mt-0.5">
+                    Folder: <strong className="text-slate-700 dark:text-purple-200">{fl.folder}</strong> · Size:{' '}
                     <span className="font-mono-tabular">{fl.size}</span> · Uploaded by{' '}
-                    <strong className="text-slate-700">{fl.uploadedBy}</strong> ({fl.uploadedAt})
+                    <strong className="text-slate-700 dark:text-purple-200">{fl.uploadedBy}</strong> ({fl.uploadedAt})
                   </div>
                 </div>
                 <span className="px-2.5 py-1 bg-[#DCEFE2] text-[#1E6339] rounded-full font-semibold">
@@ -1705,10 +1709,10 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
           {/* Upload File Form */}
           <form
             onSubmit={handleUploadNewFile}
-            className="pt-4 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-4 gap-3 items-end text-xs"
+            className="pt-4 border-t border-slate-200/85 dark:border-purple-300/15 grid grid-cols-1 sm:grid-cols-4 gap-3 items-end text-xs"
           >
             <div className="sm:col-span-2">
-              <label className="block font-semibold text-slate-700 mb-1">
+              <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                 Upload Workpaper / Report Artifact (.pdf, .docx, .xlsx, .csv, .png, .txt)
               </label>
               <input
@@ -1716,17 +1720,17 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                 value={uploadFileName}
                 onChange={(e) => setUploadFileName(e.target.value)}
                 placeholder="e.g. WN-002_OTP_RateLimit_Test_Evidence.pdf"
-                className="w-full px-3 py-2 border border-slate-300 rounded-md"
+                className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">
+              <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                 Target Folder
               </label>
               <select
                 value={uploadFolder}
                 onChange={(e) => setUploadFolder(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white"
+                className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl"
               >
                 <option value="Working paper evidence">Working paper evidence</option>
                 <option value="Final report">Final report</option>
@@ -1748,13 +1752,13 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
 
       {/* SUB-TAB 7: REPORT (Stage 03 Findings & Report + 3-Step Approval Workflow) */}
       {activeSubTab === 'report' && (
-        <div className="bg-white rounded-lg border border-slate-200/90 shadow-2xs p-6 space-y-5">
+        <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6 space-y-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <div className="font-mono-tabular text-xs font-semibold text-slate-500 uppercase">
+              <div className="font-mono-tabular text-xs font-semibold text-slate-500 dark:text-purple-300/75 uppercase">
                 {eng.reportRef} · STAGE 03 FINDINGS &amp; REPORT
               </div>
-              <h3 className="text-[19px] font-bold text-slate-900 mt-0.5">
+              <h3 className="text-[19px] font-bold text-slate-900 dark:text-purple-50 mt-0.5">
                 Final Audit Report, Annex &amp; Sign-Off Approvals
               </h3>
             </div>
@@ -1792,25 +1796,25 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                 className={`p-3.5 rounded-lg border text-xs ${
                   st.done
                     ? 'bg-[#F3F0F9] border-[#542D84]/40'
-                    : 'bg-slate-50 border-slate-200'
+                    : 'bg-white/55 dark:bg-white/[0.04] border-slate-200/85 dark:border-purple-300/15'
                 }`}
               >
                 <div className="flex items-center justify-between">
-                  <span className="font-mono-tabular font-bold text-[#542D84]">
+                  <span className="font-mono-tabular font-bold text-[#542D84] dark:text-purple-300">
                     APPROVAL GATE {st.step}
                   </span>
                   <span
                     className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold ${
                       st.done
                         ? 'bg-[#DCEFE2] text-[#1E6339]'
-                        : 'bg-slate-200 text-slate-700'
+                        : 'bg-slate-200 text-slate-700 dark:text-purple-200'
                     }`}
                   >
                     {st.done ? 'Signed off ✓' : 'Pending'}
                   </span>
                 </div>
-                <div className="font-bold text-slate-900 mt-1">{st.title}</div>
-                <div className="text-slate-500 mt-0.5">Signatory: {st.actor}</div>
+                <div className="font-bold text-slate-900 dark:text-purple-50 mt-1">{st.title}</div>
+                <div className="text-slate-500 dark:text-purple-300/75 mt-0.5">Signatory: {st.actor}</div>
               </div>
             ))}
           </div>
@@ -1818,11 +1822,11 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
           {/* Executive Summary & Audit Opinion */}
           <div className="space-y-3 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="font-bold text-slate-900">
+              <label className="font-bold text-slate-900 dark:text-purple-50">
                 Executive Summary &amp; Overall Audit Opinion
               </label>
               <div className="flex items-center gap-2">
-                <span className="text-slate-600">Overall Rating:</span>
+                <span className="text-slate-600 dark:text-purple-200/80">Overall Rating:</span>
                 <select
                   aria-label="Overall audit opinion"
                   value={eng.reportRating ?? reportRatings[0] ?? ''}
@@ -1832,7 +1836,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     sanitizeMultiline(execSummaryDraft || eng.executiveSummary, 1500),
                     e.target.value
                   )}
-                  className="px-2.5 py-1 border border-slate-300 rounded bg-white font-semibold text-slate-900"
+                  className="px-2.5 py-1 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl font-semibold text-slate-900 dark:text-purple-50"
                 >
                   {[...new Set([...reportRatings, ...(eng.reportRating ? [eng.reportRating] : [])])].map((rating) => (
                     <option key={rating} value={rating}>{rating}</option>
@@ -1845,7 +1849,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
               rows={3}
               value={execSummaryDraft || eng.executiveSummary}
               onChange={(e) => setExecSummaryDraft(e.target.value)}
-              className="w-full p-3 bg-slate-50 rounded-md border border-slate-300 text-xs text-slate-800 leading-relaxed"
+              className="w-full p-3 bg-white/55 dark:bg-white/[0.04] rounded-md border border-slate-300/90 dark:border-purple-300/25 text-xs text-slate-800 dark:text-purple-100 leading-relaxed"
             />
 
             <div className="flex flex-wrap items-center gap-2">
@@ -1860,7 +1864,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                   );
                   notify(`${eng.reportRef} saved and submitted to Engagement Lead.`);
                 }}
-                className="px-3.5 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 rounded font-semibold text-slate-800 cursor-pointer"
+                className="px-3.5 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 border border-slate-300/90 dark:border-purple-300/25 rounded font-semibold text-slate-800 dark:text-purple-100 cursor-pointer"
               >
                 Submit to engagement lead
               </button>
@@ -1875,7 +1879,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                   );
                   notify(`${eng.reportRef} approved by Engagement Lead (${eng.lead}).`);
                 }}
-                className="px-3.5 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 rounded font-semibold text-slate-800 cursor-pointer"
+                className="px-3.5 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 border border-slate-300/90 dark:border-purple-300/25 rounded font-semibold text-slate-800 dark:text-purple-100 cursor-pointer"
               >
                 Approve as engagement lead
               </button>
@@ -1906,14 +1910,14 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
           </div>
 
           {/* Annex A Table */}
-          <div className="pt-3 border-t border-slate-200">
-            <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
+          <div className="pt-3 border-t border-slate-200/85 dark:border-purple-300/15">
+            <h4 className="text-xs font-bold text-slate-900 dark:text-purple-50 uppercase tracking-wider">
               Annex A — Summary of Audit Findings &amp; Management Action Plans ({eng.findings.length})
             </h4>
             <div className="mt-2 overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
-                  <tr className="border-b border-slate-200 text-slate-500">
+                  <tr className="border-b border-slate-200/85 dark:border-purple-300/15 text-slate-500 dark:text-purple-300/75">
                     <th className="py-2 pr-3">REF</th>
                     <th className="py-2 px-3">OBSERVATION</th>
                     <th className="py-2 px-3">SEVERITY</th>
@@ -1921,18 +1925,18 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     <th className="py-2 pl-3">STATUS</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-200">
+                <tbody className="divide-y divide-slate-200/70 dark:divide-purple-300/10">
                   {eng.findings.map((f) => (
                     <tr key={f.id}>
                       <td className="py-2.5 pr-3 font-mono-tabular font-semibold">
                         {f.ref}
                       </td>
-                      <td className="py-2.5 px-3 font-medium text-slate-900">{f.title}</td>
+                      <td className="py-2.5 px-3 font-medium text-slate-900 dark:text-purple-50">{f.title}</td>
                       <td className="py-2.5 px-3">{f.severity}</td>
-                      <td className="py-2.5 px-3 text-slate-600">
+                      <td className="py-2.5 px-3 text-slate-600 dark:text-purple-200/80">
                         {f.owner} · {f.targetDate}
                       </td>
-                      <td className="py-2.5 pl-3 font-semibold text-[#492785]">{f.status}</td>
+                      <td className="py-2.5 pl-3 font-semibold text-[#492785] dark:text-purple-300">{f.status}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1944,13 +1948,13 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
 
       {/* SUB-TAB 8: AUDIT TRAIL */}
       {activeSubTab === 'audit-trail' && (
-        <div className="bg-white rounded-lg border border-slate-200/90 shadow-2xs p-6 space-y-4">
+        <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
-              <h3 className="text-[18px] font-bold text-slate-900">
+              <h3 className="text-[18px] font-bold text-slate-900 dark:text-purple-50">
                 Immutable Engagement Audit Trail ({eng.activityLog.length} events)
               </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
                 Append-only cryptographic log of all saves, supervisory reviews, report approvals, and file uploads (OWASP A09 Security Logging).
               </p>
             </div>
@@ -1959,25 +1963,25 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
               value={trailSearch}
               onChange={(e) => setTrailSearch(e.target.value)}
               placeholder="Filter by user or action..."
-              className="px-3 py-1.5 border border-slate-300 rounded-md text-xs"
+              className="px-3 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs"
             />
           </div>
 
-          <div className="divide-y divide-slate-200 border-t border-slate-200">
+          <div className="divide-y divide-slate-200/70 dark:divide-purple-300/10 border-t border-slate-200/85 dark:border-purple-300/15">
             {filteredTrail.map((log) => (
               <div key={log.id} className="py-3 flex items-start justify-between gap-4">
                 <div>
-                  <div className="text-xs font-mono-tabular text-slate-500">
-                    {log.timestamp} · <strong className="text-slate-700">{log.actor}</strong>
+                  <div className="text-xs font-mono-tabular text-slate-500 dark:text-purple-300/75">
+                    {log.timestamp} · <strong className="text-slate-700 dark:text-purple-200">{log.actor}</strong>
                   </div>
-                  <div className="text-sm font-medium text-slate-900 mt-0.5">
+                  <div className="text-sm font-medium text-slate-900 dark:text-purple-50 mt-0.5">
                     {log.action}
                   </div>
                   {log.detail && (
-                    <div className="text-xs text-slate-600 mt-0.5">{log.detail}</div>
+                    <div className="text-xs text-slate-600 dark:text-purple-200/80 mt-0.5">{log.detail}</div>
                   )}
                 </div>
-                <span className="px-2 py-0.5 bg-slate-100 rounded text-[10.5px] font-mono-tabular text-slate-500 shrink-0">
+                <span className="px-2 py-0.5 bg-purple-100/55 dark:bg-white/[0.08] rounded text-[10.5px] font-mono-tabular text-slate-500 dark:text-purple-300/75 shrink-0">
                   APPEND-ONLY
                 </span>
               </div>
@@ -1988,40 +1992,41 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
 
       {/* Modal: Open Working Note for Review */}
       {selectedNoteModal && (
-        <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-lg border border-slate-200 shadow-xl max-w-lg w-full p-5 space-y-3 text-xs">
+        <ModalPortal>
+        <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 z-[70]">
+          <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-lg w-full p-5 space-y-3 text-xs max-h-[90vh] overflow-y-auto">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <span className="font-mono-tabular font-bold text-slate-500">
+                <span className="font-mono-tabular font-bold text-slate-500 dark:text-purple-300/75">
                   {selectedNoteModal.ref} · {selectedNoteModal.controlArea}
                 </span>
-                <h3 className="text-base font-bold text-slate-900 mt-0.5">
+                <h3 className="text-base font-bold text-slate-900 dark:text-purple-50 mt-0.5">
                   {selectedNoteModal.title}
                 </h3>
-                <div className="text-[11px] text-slate-500 mt-0.5">
+                <div className="text-[11px] text-slate-500 dark:text-purple-300/75 mt-0.5">
                   Prepared by {selectedNoteModal.author} · Updated {selectedNoteModal.updatedAt}
                 </div>
               </div>
-              <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-800 font-semibold">
+              <span className="px-2.5 py-0.5 rounded-full bg-purple-100/55 dark:bg-white/[0.08] text-slate-800 dark:text-purple-100 font-semibold">
                 {selectedNoteModal.status}
               </span>
             </div>
 
-            <div className="p-3 bg-slate-50 rounded border border-slate-200 space-y-2">
+            <div className="p-3 bg-white/55 dark:bg-white/[0.04] rounded border border-slate-200/85 dark:border-purple-300/15 space-y-2">
               <div>
-                <strong className="text-slate-900">Testing Procedure:</strong>
-                <p className="text-slate-700 mt-0.5">
+                <strong className="text-slate-900 dark:text-purple-50">Testing Procedure:</strong>
+                <p className="text-slate-700 dark:text-purple-200 mt-0.5">
                   {selectedNoteModal.testingProcedure}
                 </p>
               </div>
               <div>
-                <strong className="text-slate-900">Audit Conclusion:</strong>
-                <p className="text-slate-700 mt-0.5">{selectedNoteModal.conclusion}</p>
+                <strong className="text-slate-900 dark:text-purple-50">Audit Conclusion:</strong>
+                <p className="text-slate-700 dark:text-purple-200 mt-0.5">{selectedNoteModal.conclusion}</p>
               </div>
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">
+              <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                 Reviewer Note / Sign-off Remarks ({currentUser.name})
               </label>
               <textarea
@@ -2029,15 +2034,15 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                 value={reviewComment}
                 onChange={(e) => setReviewComment(e.target.value)}
                 placeholder="Add supervisory review note..."
-                className="w-full px-3 py-2 border border-slate-300 rounded-md"
+                className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
               />
             </div>
 
-            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100">
+            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-200/60 dark:border-purple-300/10">
               <button
                 type="button"
                 onClick={() => setSelectedNoteModal(null)}
-                className="px-3.5 py-1.5 border border-slate-300 rounded-md font-semibold text-slate-700 cursor-pointer"
+                className="px-3.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md font-semibold text-slate-700 dark:text-purple-200 cursor-pointer"
               >
                 Close
               </button>
@@ -2048,7 +2053,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                   setReviewComment('');
                   setSelectedNoteModal(null);
                 }}
-                className="px-3.5 py-1.5 border border-amber-300 bg-amber-50 text-amber-900 rounded-md font-semibold cursor-pointer"
+                className="px-3.5 py-1.5 border border-amber-300 bg-amber-50/90 dark:bg-amber-500/15 text-amber-900 dark:text-amber-200 rounded-md font-semibold cursor-pointer"
               >
                 Return with comments
               </button>
@@ -2066,15 +2071,17 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             </div>
           </div>
         </div>
+        </ModalPortal>
       )}
 
       {/* Modal: New Working Note */}
       {showNewNoteModal && (
-        <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-50">
-          <form onSubmit={handleCreateWorkingNote} className="bg-white rounded-lg border border-slate-200 shadow-xl max-w-md w-full p-5 space-y-3 text-xs">
-            <h3 className="text-base font-bold text-slate-900">Add Working Note</h3>
+        <ModalPortal>
+        <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 z-[70]">
+          <form onSubmit={handleCreateWorkingNote} className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-md w-full p-5 space-y-3 text-xs max-h-[90vh] overflow-y-auto">
+            <h3 className="text-base font-bold text-slate-900 dark:text-purple-50">Add Working Note</h3>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Title</label>
+              <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">Title</label>
               <input
                 type="text"
                 required
@@ -2082,11 +2089,11 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                 value={noteTitle}
                 onChange={(e) => setNoteTitle(e.target.value)}
                 placeholder="e.g. Encryption key rotation verification"
-                className="w-full px-3 py-2 border border-slate-300 rounded-md"
+                className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">
+              <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                 Control Area
               </label>
               <input
@@ -2096,11 +2103,11 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                 value={noteArea}
                 onChange={(e) => setNoteArea(e.target.value)}
                 placeholder="e.g. Cryptographic Controls"
-                className="w-full px-3 py-2 border border-slate-300 rounded-md"
+                className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">
+              <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                 Testing Procedure
               </label>
               <textarea
@@ -2110,62 +2117,64 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                 value={noteProc}
                 onChange={(e) => setNoteProc(e.target.value)}
                 placeholder="Describe the test steps and sample selected."
-                className="w-full px-3 py-2 border border-slate-300 rounded-md"
+                className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Notes / Observations</label>
+              <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">Notes / Observations</label>
               <textarea
                 required
                 rows={3}
                 maxLength={1000}
                 value={noteObservations}
                 onChange={(e) => setNoteObservations(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-300 rounded-md"
+                className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Conclusion</label>
+              <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">Conclusion</label>
               <select
                 required
                 value={noteConclusion}
                 onChange={(e) => setNoteConclusion(e.target.value as WorkingNote['conclusion'])}
-                className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white"
+                className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl"
               >
                 <option value="Not concluded">Not concluded</option>
                 <option value="Satisfactory">Satisfactory</option>
                 <option value="Exception noted">Exception noted</option>
               </select>
             </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200/60 dark:border-purple-300/10">
               <button
                 type="button"
                 onClick={() => setShowNewNoteModal(false)}
-                className="px-3 py-1.5 border border-slate-300 rounded-md font-semibold cursor-pointer"
+                className="px-3 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md font-semibold cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="px-4 py-1.5 bg-[#5A626A] text-white rounded-md font-semibold cursor-pointer"
+                className="px-4 py-1.5 bg-[#492785] hover:bg-[#3b1f6b] text-white rounded-md font-semibold cursor-pointer"
               >
                 Save note
               </button>
             </div>
           </form>
         </div>
+        </ModalPortal>
       )}
 
       {/* Modal: New Finding */}
       {showNewFindingModal && (
-        <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-lg border border-slate-200 shadow-xl max-w-lg w-full p-5 space-y-3 text-xs max-h-[90vh] overflow-y-auto">
-            <h3 className="text-base font-bold text-slate-900">
+        <ModalPortal>
+        <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 z-[70]">
+          <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-lg w-full p-5 space-y-3 text-xs max-h-[90vh] overflow-y-auto">
+            <h3 className="text-base font-bold text-slate-900 dark:text-purple-50">
               Draft New Audit Finding (Stage 03 Observation)
             </h3>
             <form onSubmit={handleCreateFinding} className="space-y-3">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">
+                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                   Finding Title
                 </label>
                 <input
@@ -2174,19 +2183,19 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                   value={fndTitle}
                   onChange={(e) => setFndTitle(e.target.value)}
                   placeholder="e.g. Lack of rate limiting on password reset endpoint"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-md"
+                  className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                     Severity Rating
                   </label>
                   <select
                     required
                     value={fndSeverity}
                     onChange={(e) => setFndSeverity(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white"
+                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl"
                   >
                     {findingSeverities.map((severity) => (
                       <option key={severity} value={severity}>{severity}</option>
@@ -2194,12 +2203,12 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Finding Category</label>
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">Finding Category</label>
                   <select
                     required
                     value={fndCategory}
                     onChange={(e) => setFndCategory(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white"
+                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl"
                   >
                     {findingCategories.map((category) => (
                       <option key={category} value={category}>{category}</option>
@@ -2208,14 +2217,14 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                 </div>
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">
+                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                   Linked Working Note
                 </label>
                 <select
                   required
                   value={fndLinkedNote}
                   onChange={(e) => setFndLinkedNote(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white font-mono-tabular"
+                  className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl font-mono-tabular"
                 >
                   <option value="">Select supporting working note</option>
                   {eng.workingNotes.map((note) => (
@@ -2224,7 +2233,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                 </select>
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">
+                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                   Condition (Observation)
                 </label>
                 <textarea
@@ -2233,12 +2242,12 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                   maxLength={800}
                   value={fndCondition}
                   onChange={(e) => setFndCondition(e.target.value)}
-                  className="w-full px-3 py-1.5 border border-slate-300 rounded-md"
+                  className="w-full px-3 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                     Criteria (Policy / Standard)
                   </label>
                   <input
@@ -2248,11 +2257,11 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     value={fndCriteria}
                     onChange={(e) => setFndCriteria(e.target.value)}
                     placeholder="e.g. BSP Circular 982 / InfoSec §4.1"
-                    className="w-full px-3 py-1.5 border border-slate-300 rounded-md"
+                    className="w-full px-3 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                     Root Cause
                   </label>
                   <input
@@ -2262,23 +2271,23 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     value={fndCause}
                     onChange={(e) => setFndCause(e.target.value)}
                     placeholder="e.g. Missing gateway policy check"
-                    className="w-full px-3 py-1.5 border border-slate-300 rounded-md"
+                    className="w-full px-3 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
                   />
                 </div>
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Effect</label>
+                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">Effect</label>
                 <textarea
                   required
                   rows={2}
                   maxLength={600}
                   value={fndEffect}
                   onChange={(e) => setFndEffect(e.target.value)}
-                  className="w-full px-3 py-1.5 border border-slate-300 rounded-md"
+                  className="w-full px-3 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">
+                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                   Recommendation
                 </label>
                 <textarea
@@ -2287,12 +2296,12 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                   maxLength={800}
                   value={fndRecommendation}
                   onChange={(e) => setFndRecommendation(e.target.value)}
-                  className="w-full px-3 py-1.5 border border-slate-300 rounded-md"
+                  className="w-full px-3 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                     Action Owner
                   </label>
                   <input
@@ -2301,11 +2310,11 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     maxLength={100}
                     value={fndOwner}
                     onChange={(e) => setFndOwner(e.target.value)}
-                    className="w-full px-3 py-1.5 border border-slate-300 rounded-md"
+                    className="w-full px-3 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                     Target Remediation Date
                   </label>
                   <input
@@ -2313,15 +2322,15 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     required
                     value={fndTargetDate}
                     onChange={(e) => setFndTargetDate(e.target.value)}
-                    className="w-full px-3 py-1.5 border border-slate-300 rounded-md bg-white"
+                    className="w-full px-3 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl"
                   />
                 </div>
               </div>
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200/60 dark:border-purple-300/10">
                 <button
                   type="button"
                   onClick={() => setShowNewFindingModal(false)}
-                  className="px-3.5 py-1.5 border border-slate-300 rounded-md font-semibold text-slate-700 cursor-pointer"
+                  className="px-3.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md font-semibold text-slate-700 dark:text-purple-200 cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -2335,21 +2344,23 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             </form>
           </div>
         </div>
+        </ModalPortal>
       )}
 
       {/* Modal: Engagement Cockpit & 9-Milestone Timeline Process Flow */}
       {showCockpitModal && (
-        <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-lg border border-slate-200 shadow-xl max-w-2xl w-full p-6 space-y-4 text-xs max-h-[88vh] overflow-y-auto">
+        <ModalPortal>
+        <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 z-[70]">
+          <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-2xl w-full p-6 space-y-4 text-xs max-h-[88vh] overflow-y-auto">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <div className="font-mono-tabular font-bold text-[#542D84]">
+                <div className="font-mono-tabular font-bold text-[#542D84] dark:text-purple-300">
                   ENGAGEMENT COCKPIT · {eng.ref}
                 </div>
-                <h3 className="text-lg font-bold text-slate-900 mt-0.5">
+                <h3 className="text-lg font-bold text-slate-900 dark:text-purple-50 mt-0.5">
                   {eng.title}
                 </h3>
-                <p className="text-slate-600 mt-0.5">
+                <p className="text-slate-600 dark:text-purple-200/80 mt-0.5">
                   Lifecycle Stage: <strong>Stage 0{eng.lifecycleStage}</strong> · Budget:{' '}
                   <strong>{eng.budgetedHours} hrs</strong> · Risk Score:{' '}
                   <strong>
@@ -2357,51 +2368,51 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                   </strong>
                 </p>
               </div>
-              <span className="px-2.5 py-1 rounded-full bg-[#E4DDF8] text-[#492785] font-semibold">
+              <span className="px-2.5 py-1 rounded-full bg-[#E4DDF8] dark:bg-purple-500/25 text-[#492785] dark:text-purple-300 font-semibold">
                 {completedTimelineCount}/{totalTimelineCount} milestones ready
               </span>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3 bg-slate-50 rounded-md border border-slate-200">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3 bg-white/55 dark:bg-white/[0.04] rounded-md border border-slate-200/85 dark:border-purple-300/15">
               <div>
-                <div className="text-[10.5px] text-slate-500 uppercase">Entity</div>
-                <div className="font-semibold text-slate-900 mt-0.5">{eng.entityName}</div>
+                <div className="text-[10.5px] text-slate-500 dark:text-purple-300/75 uppercase">Entity</div>
+                <div className="font-semibold text-slate-900 dark:text-purple-50 mt-0.5">{eng.entityName}</div>
               </div>
               <div>
-                <div className="text-[10.5px] text-slate-500 uppercase">Audit-in-Charge</div>
-                <div className="font-semibold text-slate-900 mt-0.5">{eng.lead}</div>
+                <div className="text-[10.5px] text-slate-500 dark:text-purple-300/75 uppercase">Audit-in-Charge</div>
+                <div className="font-semibold text-slate-900 dark:text-purple-50 mt-0.5">{eng.lead}</div>
               </div>
               <div>
-                <div className="text-[10.5px] text-slate-500 uppercase">Head Reviewer</div>
-                <div className="font-semibold text-slate-900 mt-0.5">
+                <div className="text-[10.5px] text-slate-500 dark:text-purple-300/75 uppercase">Head Reviewer</div>
+                <div className="font-semibold text-slate-900 dark:text-purple-50 mt-0.5">
                   {eng.headReviewer}
                 </div>
               </div>
               <div>
-                <div className="text-[10.5px] text-slate-500 uppercase">Report Ref</div>
-                <div className="font-semibold text-slate-900 mt-0.5">
+                <div className="text-[10.5px] text-slate-500 dark:text-purple-300/75 uppercase">Report Ref</div>
+                <div className="font-semibold text-slate-900 dark:text-purple-50 mt-0.5">
                   {eng.reportRef} ({eng.reportStatus})
                 </div>
               </div>
             </div>
 
             <div>
-              <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
+              <h4 className="text-xs font-bold text-slate-900 dark:text-purple-50 uppercase tracking-wider">
                 9-Milestone Engagement Process Flow
               </h4>
-              <div className="mt-2 divide-y divide-slate-200 border border-slate-200 rounded-md">
+              <div className="mt-2 divide-y divide-slate-200/70 dark:divide-purple-300/10 border border-slate-200/85 dark:border-purple-300/15 rounded-md">
                 {eng.timelineActivities.map((act, idx) => (
                   <div
                     key={act.id}
-                    className="p-2.5 flex items-center justify-between gap-3 bg-white"
+                    className="p-2.5 flex items-center justify-between gap-3 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl"
                   >
                     <div className="flex items-center gap-2.5">
-                      <span className="font-mono-tabular font-bold text-slate-400 w-5">
+                      <span className="font-mono-tabular font-bold text-slate-400 dark:text-purple-300/55 w-5">
                         0{idx + 1}
                       </span>
                       <div>
-                        <div className="font-semibold text-slate-900">{act.name}</div>
-                        <div className="text-[11px] text-slate-500">
+                        <div className="font-semibold text-slate-900 dark:text-purple-50">{act.name}</div>
+                        <div className="text-[11px] text-slate-500 dark:text-purple-300/75">
                           Stage 0{act.stageId} · {act.roleResponsible} · Due {act.dueDate}
                         </div>
                       </div>
@@ -2410,10 +2421,10 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                       <span
                         className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
                           act.status === 'Completed'
-                            ? 'bg-emerald-100 text-emerald-900'
+                            ? 'bg-emerald-100 text-emerald-900 dark:text-emerald-100'
                             : act.status === 'Past due'
                             ? 'bg-rose-100 text-[#B93829]'
-                            : 'bg-slate-100 text-slate-700'
+                            : 'bg-purple-100/55 dark:bg-white/[0.08] text-slate-700 dark:text-purple-200'
                         }`}
                       >
                         {act.status}
@@ -2434,8 +2445,8 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             </div>
 
             {onAdvanceEngagementStage && (
-              <div className="p-3 bg-[#F3F0F9] rounded-md border border-[#542D84]/20 flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-slate-800">
+              <div className="p-3 bg-[#F3F0F9] dark:bg-purple-500/10 rounded-md border border-[#542D84]/20 dark:border-purple-300/20 flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-slate-800 dark:text-purple-100">
                   Advance Engagement Lifecycle Stage Gate:
                 </span>
                 <div className="flex flex-wrap gap-1.5">
@@ -2450,7 +2461,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                       className={`px-2.5 py-1 rounded text-[11px] font-semibold cursor-pointer ${
                         eng.lifecycleStage === stId
                           ? 'bg-[#542D84] text-white'
-                          : 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-50'
+                          : 'bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 text-slate-700 dark:text-purple-200 hover:bg-purple-50/70 dark:hover:bg-white/10'
                       }`}
                     >
                       Stage 0{stId}
@@ -2460,17 +2471,18 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
               </div>
             )}
 
-            <div className="flex justify-end pt-2 border-t border-slate-100">
+            <div className="flex justify-end pt-2 border-t border-slate-200/60 dark:border-purple-300/10">
               <button
                 type="button"
                 onClick={() => setShowCockpitModal(false)}
-                className="px-4 py-1.5 bg-[#5A626A] text-white font-semibold rounded-md cursor-pointer"
+                className="px-4 py-1.5 bg-[#492785] hover:bg-[#3b1f6b] text-white font-semibold rounded-md cursor-pointer"
               >
                 Close cockpit
               </button>
             </div>
           </div>
         </div>
+        </ModalPortal>
       )}
     </div>
   );

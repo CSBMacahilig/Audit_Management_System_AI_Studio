@@ -346,7 +346,7 @@ export function checkWorkingNoteReviewPermission(
   ) {
     return {
       allowed: false,
-      reason: 'Independent review sign-off requires an Independent Reviewer or Audit Manager role. (LAC-1)',
+      reason: 'Independent review sign-off requires an Independent Reviewer or Audit Division Head role. (LAC-1)',
     };
   }
   return { allowed: true };

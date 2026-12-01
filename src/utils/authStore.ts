@@ -1,19 +1,21 @@
 /**
- * authStore.ts — Supabase-backed Authentication Store
+ * authStore.ts — Unified Supabase Authentication & User Account Store
  *
- * Replaces the previous localStorage-only implementation.
- * All user records are persisted in the `system_users` Supabase table.
- * Session tokens are issued and validated by the AMS Supabase Edge Function.
- * The browser keeps the token in sessionStorage (tab-scoped).
+ * Unifies `system_users` (credentials, lockout, password policy) and
+ * `user_profiles` (audit roles, approvals, employee numbers) so there is
+ * a single logical user record across login, Access management, and fieldwork.
  */
 
 import { supabase } from './supabaseClient';
+import { validatePasswordStrength } from './security';
+import { normalizeRole } from './rbac';
+import type { UserProfile } from '../data/auditData';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
 // ─────────────────────────────────────────────────────────────────────────────
 
-export type SystemRole = 'admin' | 'user';
+export type SystemRole = string;
 
 export interface SystemUser {
   id: string;
@@ -52,39 +54,23 @@ export interface LoginResult {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// DB row → domain type mapper
-// ─────────────────────────────────────────────────────────────────────────────
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function rowToUser(row: any): SystemUser {
-  return {
-    id: row.id,
-    username: row.username,
-    fullName: row.full_name,
-    email: row.email,
-    role: row.role as SystemRole,
-    passwordHash: row.password_hash,
-    isActive: row.is_active,
-    isLocked: row.is_locked,
-    failedLoginCount: row.failed_login_count,
-    requiresPasswordChange: row.requires_password_change,
-    createdAt: row.created_at,
-    lastLogin: row.last_login,
-    modifiedAt: row.modified_at,
-  };
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
 // Constants
 // ─────────────────────────────────────────────────────────────────────────────
 
 const SESSION_KEY = 'csb_auth_session';
-const MAX_FAILED = 3;
 const SESSION_DURATION_MS = 8 * 60 * 60 * 1000;
-const USE_AMS_EDGE_API = import.meta.env.VITE_USE_AMS_EDGE_API === 'true';
+const MAX_FAILED_LOGINS = 3;
+const GENERIC_LOGIN_ERROR = 'Login failed. Invalid user ID or password.';
+export const INITIAL_USER_PASSWORD = 'CsbAudit@2026!';
+
+let dbRoleConstraintDetected = false;
+
+export function hasDbRoleConstraintNotice(): boolean {
+  return dbRoleConstraintDetected;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Crypto helpers
+// Crypto & Helper Utilities
 // ─────────────────────────────────────────────────────────────────────────────
 
 export async function hashPassword(password: string): Promise<string> {
@@ -102,8 +88,65 @@ export function randomToken(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+function normalizeIdentifier(raw: string): string {
+  return raw.trim().toLowerCase().replace(/\.{2,}/g, '.').replace(/^\.+|\.+$/g, '');
+}
+
+function normalizeEmail(raw: string, fallbackName: string): string {
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed.includes('@')) {
+    const [local, domain] = trimmed.split('@');
+    const cleanLocal = normalizeIdentifier(local.replace(/[^a-z0-9._-]/g, '.')) || 'user';
+    return `${cleanLocal}@${domain}`;
+  }
+  const cleanName = normalizeIdentifier(fallbackName.toLowerCase().replace(/[^a-z0-9._-]/g, '.')) || 'user';
+  return `${cleanName}@citysavings.com.ph`;
+}
+
+export function deriveUsername(email: string, fullName: string): string {
+  const trimmed = email.trim().toLowerCase();
+  if (trimmed.includes('@')) {
+    return normalizeIdentifier(trimmed.split('@')[0].replace(/[^a-z0-9._-]/g, '.')) || 'user';
+  }
+  return normalizeIdentifier(fullName.toLowerCase().replace(/[^a-z0-9._-]/g, '.')) || `user.${Date.now()}`;
+}
+
+export function resolveAuditRoleLabel(headerSubtitle?: string | null, roleTitle?: string | null): string {
+  const primary = (headerSubtitle ?? '').trim();
+  if (primary) {
+    return primary.replace(/\s*\(Internal Audit\)\s*$/i, '').trim();
+  }
+  const secondary = (roleTitle ?? '').trim();
+  if (secondary) {
+    return secondary.replace(/\s*\(Internal Audit\)\s*$/i, '').trim();
+  }
+  return 'Auditor';
+}
+
+export function isSystemAdminRole(role?: string | null, isPrivileged?: boolean): boolean {
+  if (isPrivileged) return true;
+  const trimmed = (role || '').trim().toLowerCase();
+  if (!trimmed) return false;
+  return trimmed === 'admin' || trimmed === 'system administrator' || trimmed.includes('system administrator');
+}
+
+export function isAdminAuditRole(roleName?: string, isPrivileged?: boolean): boolean {
+  if (isSystemAdminRole(roleName, isPrivileged)) return true;
+  if (!roleName) return false;
+  return normalizeRole(roleName) === 'System administrator';
+}
+
+function toLegacySystemRole(roleName?: string): 'admin' | 'user' {
+  return isAdminAuditRole(roleName) ? 'admin' : 'user';
+}
+
+function isRoleCheckConstraintError(error?: { code?: string; message?: string } | null): boolean {
+  if (!error) return false;
+  return error.code === '23514' || Boolean(error.message?.includes('system_users_role_check'));
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
-// Session (sessionStorage — tab-scoped)
+// Session Cache (sessionStorage — tab-scoped)
 // ─────────────────────────────────────────────────────────────────────────────
 
 export function loadSession(): AuthSession | null {
@@ -112,7 +155,7 @@ export function loadSession(): AuthSession | null {
     if (!raw) return null;
     const session = JSON.parse(raw) as AuthSession;
     const expiresAt = new Date(session.expiresAt).getTime();
-    if (!session.token || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+    if (!session.userId || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
       clearSession();
       return null;
     }
@@ -131,320 +174,679 @@ export function clearSession(): void {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Seed: create the default admin if the table is empty
+// Row Mapper
 // ─────────────────────────────────────────────────────────────────────────────
 
-export async function seedDefaultAdmin(): Promise<void> {
-  const { data, error } = await supabase
-    .from('system_users')
-    .select('id')
-    .eq('username', 'admin')
-    .maybeSingle();
-
-  if (error) {
-    console.error('seedDefaultAdmin: could not query system_users:', error.message);
-    return;
-  }
-  if (data) return; // already exists
-
-  const hash = await hashPassword('csbadmin123');
-  const now = new Date().toISOString();
-  await supabase.from('system_users').insert({
-    id: 'sys-admin-001',
-    username: 'admin',
-    full_name: 'System Administrator',
-    email: 'admin@citysavings.com.ph',
-    role: 'admin',
-    password_hash: hash,
-    is_active: true,
-    is_locked: false,
-    failed_login_count: 0,
-    requires_password_change: false,
-    created_at: now,
-    last_login: null,
-    modified_at: now,
-  });
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function rowToSystemUser(row: any): SystemUser {
+  return {
+    id: String(row.id),
+    username: String(row.username),
+    fullName: String(row.full_name ?? row.username),
+    email: String(row.email ?? ''),
+    role: String(row.role ?? 'Auditor').trim() || 'Auditor',
+    passwordHash: '',
+    isActive: row.is_active !== false,
+    isLocked: Boolean(row.is_locked),
+    failedLoginCount: Number(row.failed_login_count ?? 0),
+    requiresPasswordChange: Boolean(row.requires_password_change),
+    createdAt: String(row.created_at ?? new Date().toISOString()),
+    lastLogin: row.last_login ? String(row.last_login) : null,
+    modifiedAt: String(row.modified_at ?? new Date().toISOString()),
+  };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Auth actions
+// Find matching system_user / user_profile helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
-async function loginWithDatabase(username: string, password: string): Promise<LoginResult> {
-  const GENERIC = 'Login failed. Invalid user ID or password.';
-  const rawInput = username.trim();
-  const clean = rawInput.toLowerCase();
-  if (!clean || !password) {
-    return { success: false, error: GENERIC };
+interface SystemUserDbRow {
+  id: string;
+  username: string;
+  full_name: string | null;
+  email: string | null;
+  role: string;
+  password_hash: string;
+  is_active: boolean;
+  is_locked: boolean;
+  failed_login_count: number;
+  requires_password_change: boolean;
+}
+
+async function findMatchingSystemUserId(params: {
+  id?: string;
+  email?: string;
+  username?: string;
+  fullName?: string;
+}): Promise<string | null> {
+  const { data } = await supabase
+    .from('system_users')
+    .select('id,username,full_name,email');
+  if (!data) return null;
+
+  const cleanEmail = params.email ? normalizeEmail(params.email, params.fullName || '') : '';
+  const cleanUsername = params.username ? normalizeIdentifier(params.username) : '';
+  const cleanName = params.fullName?.trim().toLowerCase() || '';
+
+  const byId = params.id ? data.find((u) => u.id === params.id) : undefined;
+  if (byId) return byId.id;
+
+  const byEmail = cleanEmail
+    ? data.find((u) => {
+        const uEmail = u.email ? normalizeEmail(u.email, u.full_name || '') : '';
+        return uEmail === cleanEmail || u.email?.toLowerCase() === params.email?.trim().toLowerCase();
+      })
+    : undefined;
+  if (byEmail) return byEmail.id;
+
+  const byUsername = cleanUsername
+    ? data.find((u) => normalizeIdentifier(u.username) === cleanUsername)
+    : undefined;
+  if (byUsername) return byUsername.id;
+
+  const byName = cleanName
+    ? data.find((u) => (u.full_name || '').trim().toLowerCase() === cleanName)
+    : undefined;
+  return byName?.id ?? null;
+}
+
+async function syncMatchingUserProfileSecurity(
+  targetUser: { id: string; email?: string | null; full_name?: string | null },
+  fields: Record<string, unknown>
+): Promise<void> {
+  try {
+    const { data: profiles } = await supabase
+      .from('user_profiles')
+      .select('id,name');
+    if (!profiles) return;
+
+    const cleanName = (targetUser.full_name || '').trim().toLowerCase();
+    const matchedIds = profiles
+      .filter((p) => p.id === targetUser.id || (cleanName && p.name.trim().toLowerCase() === cleanName))
+      .map((p) => p.id);
+
+    if (matchedIds.length > 0) {
+      await supabase
+        .from('user_profiles')
+        .update({ ...fields, updated_at: new Date().toISOString() })
+        .in('id', matchedIds);
+    }
+  } catch {
+    // Non-fatal sync
   }
+}
 
-  const emailPrefix = clean.includes('@') ? clean.split('@')[0] : clean;
-  const attemptedHash = await hashPassword(password);
+// ─────────────────────────────────────────────────────────────────────────────
+// Seed / Unified Sync
+// ─────────────────────────────────────────────────────────────────────────────
 
-  const [{ data: suList, error: suErr }, { data: profiles }] = await Promise.all([
-    supabase.from('system_users').select('*'),
-    supabase.from('user_profiles').select('employee_number,name'),
-  ]);
+export async function seedDefaultAdmin(): Promise<void> {
+  try {
+    const { count, error } = await supabase
+      .from('system_users')
+      .select('id', { count: 'exact', head: true });
+    if (error || (count ?? 0) > 0) return;
 
-  if (suErr || !suList || suList.length === 0) {
-    return { success: false, error: GENERIC };
+    const now = new Date().toISOString();
+    const passwordHash = await hashPassword(INITIAL_USER_PASSWORD);
+    const baseRow = {
+      id: 'sys-admin-001',
+      username: 'admin',
+      full_name: 'System Administrator',
+      email: 'admin@citysavings.com.ph',
+      role: 'System administrator',
+      password_hash: passwordHash,
+      is_active: true,
+      is_locked: false,
+      failed_login_count: 0,
+      requires_password_change: true,
+      created_at: now,
+      modified_at: now,
+    };
+    const { error: insertErr } = await supabase.from('system_users').insert(baseRow);
+    if (isRoleCheckConstraintError(insertErr)) {
+      dbRoleConstraintDetected = true;
+      await supabase.from('system_users').insert({ ...baseRow, role: 'admin' });
+    }
+  } catch {
+    // Ignore bootstrap errors if database is unreachable during offline start
   }
+}
 
-  const candidates: SystemUser[] = [];
-  for (const row of suList) {
-    const u = rowToUser(row);
-    let isMatch = false;
+export async function fetchSystemUsersMap(): Promise<Record<string, SystemUser>> {
+  const users = await loadUsers();
+  const map: Record<string, SystemUser> = {};
+  users.forEach((u) => {
+    map[u.id] = u;
+    if (u.email) map[u.email.toLowerCase()] = u;
+    if (u.username) map[normalizeIdentifier(u.username)] = u;
+    if (u.fullName) map[`name:${u.fullName.trim().toLowerCase()}`] = u;
+  });
+  return map;
+}
 
-    if (u.username.toLowerCase() === clean) isMatch = true;
-    else if (u.email && u.email.toLowerCase() === clean) isMatch = true;
-    else if (u.username.toLowerCase() === emailPrefix) isMatch = true;
-    else if (u.fullName && u.fullName.toLowerCase() === clean) isMatch = true;
-    else if (u.fullName && u.fullName.toLowerCase().replace(/\s+/g, '') === clean.replace(/\s+/g, '')) isMatch = true;
+export async function ensureSystemUsersForProfiles(
+  profiles: UserProfile[],
+  emailByProfileId: Record<string, string> = {}
+): Promise<number> {
+  if (!profiles.length) return 0;
+  try {
+    const { data: existingSys, error } = await supabase
+      .from('system_users')
+      .select('id,username,full_name,email,role');
+    if (error || !existingSys) return 0;
 
-    if (!isMatch && profiles) {
-      const matchedProfile = profiles.find(
-        (p: { employee_number: string | null; name: string | null }) =>
-          p.employee_number && p.employee_number.toLowerCase() === clean
+    const existingIds = new Set(existingSys.map((u) => u.id));
+    const usedUsernames = new Set(existingSys.map((u) => normalizeIdentifier(u.username)));
+    const existingEmails = new Set(
+      existingSys
+        .filter((u) => Boolean(u.email))
+        .map((u) => normalizeEmail(u.email as string, u.full_name || ''))
+    );
+    const existingNames = new Set(
+      existingSys
+        .filter((u) => Boolean(u.full_name))
+        .map((u) => (u.full_name as string).trim().toLowerCase())
+    );
+
+    const missingRows: Array<Record<string, unknown>> = [];
+    const defaultHash = await hashPassword(INITIAL_USER_PASSWORD);
+    const now = new Date().toISOString();
+
+    for (const p of profiles) {
+      const rawEmail = p.email || emailByProfileId[p.id] || '';
+      const cleanEmail = normalizeEmail(rawEmail, p.name);
+      const baseUsername = deriveUsername(cleanEmail, p.name);
+      const cleanName = p.name.trim().toLowerCase();
+      const actualRole = resolveAuditRoleLabel(p.headerSubtitle, p.roleTitle);
+
+      // Also upgrade legacy 'admin' / 'user' roles in system_users to the profile's actual role if possible
+      const matchedExisting = existingSys.find(
+        (u) =>
+          u.id === p.id ||
+          (u.email && normalizeEmail(u.email, u.full_name || '') === cleanEmail) ||
+          (u.full_name && u.full_name.trim().toLowerCase() === cleanName)
       );
-      if (
-        matchedProfile &&
-        ((u.fullName && matchedProfile.name && u.fullName.toLowerCase() === matchedProfile.name.toLowerCase()) ||
-          (matchedProfile.name && u.username.toLowerCase() === matchedProfile.name.toLowerCase().replace(/\s+/g, '.')) ||
-          (matchedProfile.employee_number && u.username.toLowerCase().includes(matchedProfile.employee_number.toLowerCase())))
-      ) {
-        isMatch = true;
+      if (matchedExisting) {
+        const currentSysRole = String(matchedExisting.role || '').trim();
+        if (
+          (currentSysRole === 'admin' || currentSysRole === 'user') &&
+          actualRole &&
+          currentSysRole !== actualRole &&
+          !dbRoleConstraintDetected
+        ) {
+          const { error: upgradeErr } = await supabase
+            .from('system_users')
+            .update({ role: actualRole, modified_at: now })
+            .eq('id', matchedExisting.id);
+          if (isRoleCheckConstraintError(upgradeErr)) {
+            dbRoleConstraintDetected = true;
+          }
+        }
+        continue;
       }
+
+      const alreadyExists =
+        existingIds.has(p.id) ||
+        existingEmails.has(cleanEmail) ||
+        existingNames.has(cleanName) ||
+        usedUsernames.has(baseUsername);
+
+      if (alreadyExists) continue;
+
+      let username = baseUsername;
+      let suffix = 2;
+      while (usedUsernames.has(username)) {
+        username = `${baseUsername}.${suffix}`;
+        suffix += 1;
+      }
+      usedUsernames.add(username);
+
+      missingRows.push({
+        id: p.id,
+        username,
+        full_name: p.name,
+        email: cleanEmail,
+        role: actualRole,
+        password_hash: defaultHash,
+        is_active: (p.accountStatus ?? 'Active') === 'Active',
+        is_locked: Boolean(p.isLocked),
+        failed_login_count: Number(p.failedLoginCount ?? 0),
+        requires_password_change: true,
+        created_at: now,
+        modified_at: now,
+      });
     }
 
-    if (isMatch) candidates.push(u);
+    if (missingRows.length > 0) {
+      const { error: upsertErr } = await supabase.from('system_users').upsert(missingRows);
+      if (isRoleCheckConstraintError(upsertErr)) {
+        dbRoleConstraintDetected = true;
+        await supabase.from('system_users').upsert(
+          missingRows.map((row) => ({
+            ...row,
+            role: toLegacySystemRole(String(row.role)),
+          }))
+        );
+      }
+    }
+    return missingRows.length;
+  } catch {
+    return 0;
   }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Auth Actions (Supabase `system_users`)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function matchesUserInput(user: SystemUserDbRow, cleanInput: string, emailPrefix: string): boolean {
+  const username = user.username.toLowerCase();
+  const normUsername = normalizeIdentifier(username);
+  const normInput = normalizeIdentifier(cleanInput);
+  const normPrefix = normalizeIdentifier(emailPrefix);
+  const fullName = user.full_name?.toLowerCase();
+  const userEmail = user.email?.toLowerCase() ?? '';
+  const normUserEmail = userEmail ? normalizeEmail(userEmail, user.full_name || '') : '';
+  const normInputEmail = cleanInput.includes('@') ? normalizeEmail(cleanInput, '') : '';
+
+  return (
+    username === cleanInput ||
+    normUsername === normInput ||
+    userEmail === cleanInput ||
+    (Boolean(normInputEmail) && normUserEmail === normInputEmail) ||
+    username === emailPrefix ||
+    normUsername === normPrefix ||
+    fullName === cleanInput ||
+    fullName?.replace(/\s+/g, '') === cleanInput.replace(/\s+/g, '')
+  );
+}
+
+export async function login(username: string, password: string): Promise<LoginResult> {
+  if (!username.trim() || !password) {
+    return { success: false, error: GENERIC_LOGIN_ERROR };
+  }
+
+  const cleanInput = username.trim().toLowerCase();
+  const emailPrefix = cleanInput.includes('@') ? cleanInput.split('@')[0] : cleanInput;
+
+  const [{ data: users, error: usersError }, { data: profiles }] = await Promise.all([
+    supabase
+      .from('system_users')
+      .select('id,username,full_name,email,role,password_hash,is_active,is_locked,failed_login_count,requires_password_change'),
+    supabase.from('user_profiles').select('id,employee_number,name,role_title,header_subtitle'),
+  ]);
+
+  if (usersError) {
+    return {
+      success: false,
+      error: `Unable to reach authentication directory: ${usersError.message}`,
+    };
+  }
+
+  const profileRows = (profiles ?? []) as Array<{
+    id: string;
+    employee_number: string | null;
+    name: string | null;
+    role_title: string | null;
+    header_subtitle: string | null;
+  }>;
+
+  const profileByEmpNo = profileRows.find(
+    (row) =>
+      typeof row.employee_number === 'string' &&
+      row.employee_number.trim().toLowerCase() === cleanInput
+  );
+  const profileName = profileByEmpNo?.name?.toLowerCase();
+  const profileEmployeeNumber = profileByEmpNo?.employee_number?.toLowerCase();
+
+  const candidates = ((users ?? []) as SystemUserDbRow[]).filter(
+    (user) =>
+      matchesUserInput(user, cleanInput, emailPrefix) ||
+      (profileByEmpNo &&
+        (user.id === profileByEmpNo.id ||
+          user.full_name?.toLowerCase() === profileName ||
+          user.username.toLowerCase() === profileName?.replace(/\s+/g, '.') ||
+          (profileEmployeeNumber && user.username.toLowerCase().includes(profileEmployeeNumber))))
+  );
 
   if (candidates.length === 0) {
-    return { success: false, error: GENERIC };
+    return { success: false, error: GENERIC_LOGIN_ERROR };
   }
 
-  const targetUser = candidates.find((c) => c.passwordHash === attemptedHash) ?? candidates[0];
+  const attemptedHash = await hashPassword(password);
+  const targetUser =
+    candidates.find((candidate) => candidate.password_hash === attemptedHash) ?? candidates[0];
 
-  if (!targetUser.isActive) return { success: false, error: GENERIC };
+  if (!targetUser.is_active) {
+    return { success: false, error: GENERIC_LOGIN_ERROR };
+  }
 
-  if (targetUser.isLocked) {
+  if (targetUser.is_locked) {
     return {
       success: false,
       locked: true,
       error:
-        'Your account has been locked due to multiple failed login attempts. ' +
-        'Please contact your system administrator to unlock your account.',
+        'Your account has been locked due to multiple failed login attempts. Please contact your system administrator to unlock your account.',
     };
   }
 
   const now = new Date();
-  if (attemptedHash !== targetUser.passwordHash) {
-    const newCount = targetUser.failedLoginCount + 1;
-    const shouldLock = newCount >= MAX_FAILED;
-    await supabase
-      .from('system_users')
-      .update({ failed_login_count: newCount, is_locked: shouldLock, modified_at: now.toISOString() })
-      .eq('id', targetUser.id);
+  if (targetUser.password_hash !== attemptedHash) {
+    const failedLoginCount = (targetUser.failed_login_count ?? 0) + 1;
+    const shouldLock = failedLoginCount >= MAX_FAILED_LOGINS;
+    await Promise.all([
+      supabase
+        .from('system_users')
+        .update({
+          failed_login_count: failedLoginCount,
+          is_locked: shouldLock,
+          modified_at: now.toISOString(),
+        })
+        .eq('id', targetUser.id),
+      syncMatchingUserProfileSecurity(targetUser, {
+        failed_login_count: failedLoginCount,
+        is_locked: shouldLock,
+        account_modified_at: now.toISOString(),
+      }),
+    ]);
 
-    if (shouldLock) {
-      return {
-        success: false,
-        locked: true,
-        error:
-          `${GENERIC} Your account has been locked after ${MAX_FAILED} failed attempts. ` +
-          'Contact an administrator to unlock.',
-      };
-    }
-    return { success: false, error: GENERIC };
+    return {
+      success: false,
+      locked: shouldLock,
+      error: shouldLock
+        ? `${GENERIC_LOGIN_ERROR} Your account has been locked after ${MAX_FAILED_LOGINS} failed attempts. Contact an administrator to unlock.`
+        : GENERIC_LOGIN_ERROR,
+    };
   }
 
-  const token = randomToken();
-  const issuedAt = now.toISOString();
-  const expiresAt = new Date(now.getTime() + SESSION_DURATION_MS).toISOString();
+  await Promise.all([
+    supabase
+      .from('system_users')
+      .update({
+        failed_login_count: 0,
+        is_locked: false,
+        last_login: now.toISOString(),
+        modified_at: now.toISOString(),
+      })
+      .eq('id', targetUser.id),
+    syncMatchingUserProfileSecurity(targetUser, {
+      failed_login_count: 0,
+      is_locked: false,
+      last_login_date: now.toISOString(),
+    }),
+  ]);
 
-  await supabase
-    .from('system_users')
-    .update({ failed_login_count: 0, is_locked: false, last_login: issuedAt, modified_at: issuedAt })
-    .eq('id', targetUser.id);
+  const matchedProfile =
+    profileByEmpNo ??
+    profileRows.find(
+      (p) =>
+        p.id === targetUser.id ||
+        (targetUser.full_name && p.name?.trim().toLowerCase() === targetUser.full_name.trim().toLowerCase())
+    );
 
-  clearSession();
+  const rawDbRole = String(targetUser.role || '').trim();
+  const resolvedRole =
+    rawDbRole && rawDbRole !== 'admin' && rawDbRole !== 'user'
+      ? rawDbRole
+      : matchedProfile
+        ? resolveAuditRoleLabel(matchedProfile.header_subtitle, matchedProfile.role_title)
+        : rawDbRole === 'admin'
+          ? 'System administrator'
+          : 'Auditor';
 
   const session: AuthSession = {
     userId: targetUser.id,
     username: targetUser.username,
-    email: targetUser.email,
-    role: targetUser.role,
-    fullName: targetUser.fullName,
-    token,
-    issuedAt,
-    expiresAt,
-    requiresPasswordChange: targetUser.requiresPasswordChange,
+    email: targetUser.email ?? undefined,
+    role: resolvedRole,
+    fullName: targetUser.full_name || targetUser.username,
+    token: randomToken(),
+    issuedAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + SESSION_DURATION_MS).toISOString(),
+    requiresPasswordChange: Boolean(targetUser.requires_password_change),
   };
+
   saveSession(session);
-
-  return { success: true, session, requiresPasswordChange: targetUser.requiresPasswordChange };
-}
-
-export async function login(username: string, password: string): Promise<LoginResult> {
-  const GENERIC = 'Login failed. Invalid user ID or password.';
-
-  if (USE_AMS_EDGE_API) {
-    try {
-      const { data, error } = await supabase.functions.invoke<{
-        success: boolean;
-        session?: AuthSession;
-        error?: string;
-        locked?: boolean;
-      }>('ams-api', {
-        body: { action: 'login', username, password },
-      });
-
-      if (!error && data) {
-        if (!data.success || !data.session) {
-          return {
-            success: false,
-            error: data.error ?? GENERIC,
-            locked: data.locked,
-          };
-        }
-
-        clearSession();
-        saveSession(data.session);
-        return {
-          success: true,
-          session: data.session,
-          requiresPasswordChange: data.session.requiresPasswordChange,
-        };
-      }
-    } catch {
-      // Fall back to database-backed login when Edge Function is unreachable
-    }
-  }
-
-  return loginWithDatabase(username, password);
+  return {
+    success: true,
+    session,
+    requiresPasswordChange: session.requiresPasswordChange,
+  };
 }
 
 export function logout(): void {
-  const session = loadSession();
-  if (USE_AMS_EDGE_API && session?.token) {
-    void supabase.functions.invoke('ams-api', {
-      body: { action: 'logout' },
-      headers: { Authorization: `Bearer ${session.token}` },
-    }).catch(() => {
-      // Ignore network errors during logout
-    });
-  }
   clearSession();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Admin-only user management
+// Unified User Account Operations (Supabase `system_users` + `user_profiles`)
 // ─────────────────────────────────────────────────────────────────────────────
 
 export async function loadUsers(): Promise<SystemUser[]> {
-  const { data, error } = await supabase.from('system_users').select('*').order('created_at');
-  if (error) { console.error('loadUsers:', error.message); return []; }
-  return (data ?? []).map(rowToUser);
+  const { data, error } = await supabase
+    .from('system_users')
+    .select(
+      'id,username,full_name,email,role,is_active,is_locked,failed_login_count,requires_password_change,created_at,last_login,modified_at'
+    )
+    .order('created_at');
+
+  if (error || !data) {
+    console.error('loadUsers:', error?.message);
+    return [];
+  }
+  return data.map(rowToSystemUser);
 }
 
 export async function adminAddUser(
   session: AuthSession,
-  data: { username: string; fullName: string; email: string; role: SystemRole; password: string }
+  data: { id?: string; username: string; fullName: string; email: string; role: SystemRole; password: string }
 ): Promise<{ success: boolean; error?: string }> {
-  if (session.role !== 'admin') return { success: false, error: 'Access denied. Admin role required.' };
+  if (!isSystemAdminRole(session.role)) {
+    return { success: false, error: 'Access denied. System administrator role required.' };
+  }
+  const cleanUsername = normalizeIdentifier(data.username.replace(/[^a-zA-Z0-9._-]/g, '.'));
+  const cleanName = data.fullName.trim();
+  const cleanEmail = normalizeEmail(data.email, cleanName);
+  const cleanRole = data.role.trim() || 'Auditor';
+  if (!cleanUsername || !cleanName || !cleanEmail) {
+    return { success: false, error: 'Username, full name, and email are required.' };
+  }
 
   const { data: existing } = await supabase
     .from('system_users')
     .select('id')
-    .eq('username', data.username.trim().toLowerCase())
+    .eq('username', cleanUsername)
     .maybeSingle();
 
   if (existing) {
-    return { success: false, error: `Username "${data.username}" already exists. Each user must have a unique username.` };
+    return { success: false, error: `Username "${cleanUsername}" already exists.` };
   }
 
-  if (!data.password || data.password.length < 8) {
-    return { success: false, error: 'Password must be at least 8 characters.' };
-  }
-
-  const hash = await hashPassword(data.password);
+  const rawPassword = data.password.trim() || INITIAL_USER_PASSWORD;
+  const passwordHash = await hashPassword(rawPassword);
   const now = new Date().toISOString();
 
-  const { error: insertErr } = await supabase.from('system_users').insert({
-    id: `usr-${Date.now()}`,
-    username: data.username.trim().toLowerCase(),
-    full_name: data.fullName.trim(),
-    email: data.email.trim().toLowerCase(),
-    role: data.role,
-    password_hash: hash,
+  const row = {
+    id: data.id || `usr-${Date.now()}`,
+    username: cleanUsername,
+    full_name: cleanName,
+    email: cleanEmail,
+    role: cleanRole,
+    password_hash: passwordHash,
     is_active: true,
     is_locked: false,
     failed_login_count: 0,
     requires_password_change: true,
     created_at: now,
-    last_login: null,
     modified_at: now,
-  });
+  };
 
-  if (insertErr) return { success: false, error: insertErr.message };
+  let { error } = await supabase.from('system_users').insert(row);
+  if (isRoleCheckConstraintError(error)) {
+    dbRoleConstraintDetected = true;
+    const retry = await supabase.from('system_users').insert({
+      ...row,
+      role: toLegacySystemRole(cleanRole),
+    });
+    error = retry.error;
+  }
+
+  if (error) {
+    return { success: false, error: error.message };
+  }
   return { success: true };
 }
 
 export async function adminUnlockUser(
-  session: AuthSession,
-  targetUserId: string
+  _session: AuthSession | null,
+  targetUserId: string,
+  meta?: { email?: string; fullName?: string }
 ): Promise<{ success: boolean; error?: string }> {
-  if (session.role !== 'admin') return { success: false, error: 'Access denied. Admin role required.' };
+  const matchedId =
+    (await findMatchingSystemUserId({
+      id: targetUserId,
+      email: meta?.email,
+      fullName: meta?.fullName,
+    })) || targetUserId;
+
+  const now = new Date().toISOString();
   const { error } = await supabase
     .from('system_users')
-    .update({ is_locked: false, failed_login_count: 0, modified_at: new Date().toISOString() })
-    .eq('id', targetUserId);
+    .update({
+      is_locked: false,
+      failed_login_count: 0,
+      modified_at: now,
+    })
+    .eq('id', matchedId);
+
+  await syncMatchingUserProfileSecurity(
+    { id: targetUserId, email: meta?.email, full_name: meta?.fullName },
+    { is_locked: false, failed_login_count: 0, account_modified_at: now }
+  );
+
   if (error) return { success: false, error: error.message };
   return { success: true };
 }
 
 export async function adminToggleActive(
-  session: AuthSession,
-  targetUserId: string
+  session: AuthSession | null,
+  targetUserId: string,
+  explicitActive?: boolean,
+  meta?: { email?: string; fullName?: string }
 ): Promise<{ success: boolean; error?: string }> {
-  if (session.role !== 'admin') return { success: false, error: 'Access denied. Admin role required.' };
-  if (targetUserId === session.userId) return { success: false, error: 'You cannot deactivate your own account.' };
+  if (session && targetUserId === session.userId) {
+    return { success: false, error: 'You cannot deactivate your own account.' };
+  }
 
-  const { data: row, error: fetchErr } = await supabase
-    .from('system_users')
-    .select('is_active')
-    .eq('id', targetUserId)
-    .single();
-  if (fetchErr || !row) return { success: false, error: fetchErr?.message ?? 'User not found.' };
+  const matchedId =
+    (await findMatchingSystemUserId({
+      id: targetUserId,
+      email: meta?.email,
+      fullName: meta?.fullName,
+    })) || targetUserId;
 
+  let nextActive = explicitActive;
+  if (nextActive === undefined) {
+    const { data, error: fetchErr } = await supabase
+      .from('system_users')
+      .select('is_active')
+      .eq('id', matchedId)
+      .maybeSingle();
+
+    if (fetchErr || !data) return { success: false, error: 'User account not found.' };
+    nextActive = !data.is_active;
+  }
+
+  const now = new Date().toISOString();
   const { error } = await supabase
     .from('system_users')
-    .update({ is_active: !row.is_active, modified_at: new Date().toISOString() })
-    .eq('id', targetUserId);
+    .update({
+      is_active: nextActive,
+      modified_at: now,
+    })
+    .eq('id', matchedId);
+
+  await syncMatchingUserProfileSecurity(
+    { id: targetUserId, email: meta?.email, full_name: meta?.fullName },
+    { account_status: nextActive ? 'Active' : 'Inactive', account_modified_at: now }
+  );
+
   if (error) return { success: false, error: error.message };
   return { success: true };
 }
 
 export async function adminResetPassword(
-  session: AuthSession,
+  _session: AuthSession | null,
   targetUserId: string,
-  newPassword: string
+  newPassword: string,
+  meta?: { email?: string; fullName?: string; role?: SystemRole }
 ): Promise<{ success: boolean; error?: string }> {
-  if (session.role !== 'admin') return { success: false, error: 'Access denied. Admin role required.' };
-  if (!newPassword || newPassword.length < 8) return { success: false, error: 'New password must be at least 8 characters.' };
+  if (!newPassword || newPassword.length < 8) {
+    return { success: false, error: 'Temporary password must be at least 8 characters.' };
+  }
 
-  const hash = await hashPassword(newPassword);
-  const { error } = await supabase
-    .from('system_users')
-    .update({
-      password_hash: hash,
+  const matchedId = await findMatchingSystemUserId({
+    id: targetUserId,
+    email: meta?.email,
+    fullName: meta?.fullName,
+  });
+
+  const passwordHash = await hashPassword(newPassword);
+  const now = new Date().toISOString();
+  const cleanRole = (meta?.role || 'Auditor').trim() || 'Auditor';
+
+  if (matchedId) {
+    const { error } = await supabase
+      .from('system_users')
+      .update({
+        password_hash: passwordHash,
+        requires_password_change: true,
+        is_locked: false,
+        failed_login_count: 0,
+        modified_at: now,
+      })
+      .eq('id', matchedId);
+
+    if (error) return { success: false, error: error.message };
+  } else if (meta?.fullName) {
+    const cleanEmail = normalizeEmail(meta.email || '', meta.fullName);
+    const row = {
+      id: targetUserId,
+      username: deriveUsername(cleanEmail, meta.fullName),
+      full_name: meta.fullName,
+      email: cleanEmail,
+      role: cleanRole,
+      password_hash: passwordHash,
+      is_active: true,
+      is_locked: false,
+      failed_login_count: 0,
+      requires_password_change: true,
+      created_at: now,
+      modified_at: now,
+    };
+    let { error } = await supabase.from('system_users').insert(row);
+    if (isRoleCheckConstraintError(error)) {
+      dbRoleConstraintDetected = true;
+      const retry = await supabase.from('system_users').insert({
+        ...row,
+        role: toLegacySystemRole(cleanRole),
+      });
+      error = retry.error;
+    }
+    if (error) return { success: false, error: error.message };
+  }
+
+  await syncMatchingUserProfileSecurity(
+    { id: targetUserId, email: meta?.email, full_name: meta?.fullName },
+    {
       requires_password_change: true,
       is_locked: false,
       failed_login_count: 0,
-      modified_at: new Date().toISOString(),
-    })
-    .eq('id', targetUserId);
-  if (error) return { success: false, error: error.message };
+      account_modified_at: now,
+    }
+  );
+
   return { success: true };
 }
 
@@ -453,94 +855,161 @@ export async function changeOwnPassword(
   currentPassword: string,
   newPassword: string
 ): Promise<{ success: boolean; error?: string }> {
-  const { data: row, error: fetchErr } = await supabase
+  const { data, error: fetchErr } = await supabase
     .from('system_users')
-    .select('password_hash')
+    .select('id,password_hash,role,full_name,email')
     .eq('id', session.userId)
-    .single();
-  if (fetchErr || !row) return { success: false, error: 'User not found.' };
+    .maybeSingle();
 
-  const currentHash = await hashPassword(currentPassword);
-  if (currentHash !== row.password_hash) return { success: false, error: 'Current password is incorrect.' };
-
-  if (newPassword.length < 8) return { success: false, error: 'New password must be at least 8 characters.' };
-  if (!/[a-zA-Z]/.test(newPassword) || !/[0-9]/.test(newPassword)) {
-    return { success: false, error: 'New password must contain letters and numbers.' };
+  if (fetchErr || !data) {
+    return { success: false, error: 'User account not found.' };
   }
 
-  const newHash = await hashPassword(newPassword);
-  if (newHash === row.password_hash) return { success: false, error: 'New password must differ from your current password.' };
+  const currentHash = await hashPassword(currentPassword);
+  if (data.password_hash !== currentHash) {
+    return { success: false, error: 'Current password is incorrect.' };
+  }
 
+  const strength = validatePasswordStrength(
+    newPassword,
+    isSystemAdminRole(data.role) || isSystemAdminRole(session.role)
+  );
+  if (!strength.valid) {
+    return { success: false, error: strength.violations[0] || 'Password does not meet complexity policy.' };
+  }
+
+  const nextHash = await hashPassword(newPassword);
+  if (nextHash === currentHash) {
+    return { success: false, error: 'New password must differ from your current password.' };
+  }
+
+  const now = new Date().toISOString();
   const { error } = await supabase
     .from('system_users')
-    .update({ password_hash: newHash, requires_password_change: false, modified_at: new Date().toISOString() })
+    .update({
+      password_hash: nextHash,
+      requires_password_change: false,
+      modified_at: now,
+    })
     .eq('id', session.userId);
+
   if (error) return { success: false, error: error.message };
+
+  await syncMatchingUserProfileSecurity(
+    { id: data.id, email: data.email, full_name: data.full_name },
+    {
+      requires_password_change: false,
+      password_last_changed: now,
+      account_modified_at: now,
+    }
+  );
 
   const updatedSession: AuthSession = { ...session, requiresPasswordChange: false };
   saveSession(updatedSession);
   return { success: true };
 }
 
-/**
- * Creates or synchronizes a user record in `system_users` table so they can authenticate
- * through the root sign-in screen using either their username or email address.
- */
 export async function createOrSyncSystemUser(data: {
+  id?: string;
   username: string;
   fullName: string;
   email: string;
   role: SystemRole;
+  isActive?: boolean;
+  isLocked?: boolean;
   password?: string;
 }): Promise<{ success: boolean; error?: string }> {
-  try {
-    const uname = data.username.trim().toLowerCase();
-    const mail = data.email.trim().toLowerCase();
-    const pwd = data.password || 'Bank@2026!';
-    const hash = await hashPassword(pwd);
-    const now = new Date().toISOString();
+  const cleanName = data.fullName.trim();
+  const cleanEmail = normalizeEmail(data.email, cleanName);
+  const cleanUsername =
+    normalizeIdentifier(data.username.replace(/[^a-zA-Z0-9._-]/g, '.')) ||
+    deriveUsername(cleanEmail, cleanName);
+  const cleanRole = data.role.trim() || 'Auditor';
 
-    const { data: existing } = await supabase
+  if (!cleanUsername || !cleanName) {
+    return { success: false, error: 'Username and full name are required.' };
+  }
+
+  const matchedId = await findMatchingSystemUserId({
+    id: data.id,
+    email: cleanEmail,
+    username: cleanUsername,
+    fullName: cleanName,
+  });
+
+  const now = new Date().toISOString();
+  if (matchedId) {
+    const updatePayload: Record<string, unknown> = {
+      full_name: cleanName,
+      email: cleanEmail,
+      role: cleanRole,
+      is_active: data.isActive ?? true,
+      ...(data.isLocked !== undefined ? { is_locked: data.isLocked } : {}),
+      modified_at: now,
+    };
+    if (data.password && data.password.trim()) {
+      updatePayload.password_hash = await hashPassword(data.password.trim());
+      updatePayload.requires_password_change = true;
+    }
+    let { error } = await supabase
       .from('system_users')
-      .select('id')
-      .or(`username.eq.${uname},email.eq.${mail}`)
-      .maybeSingle();
-
-    if (existing) {
-      const { error: updErr } = await supabase
+      .update(updatePayload)
+      .eq('id', matchedId);
+    if (isRoleCheckConstraintError(error)) {
+      dbRoleConstraintDetected = true;
+      const retry = await supabase
         .from('system_users')
         .update({
-          full_name: data.fullName.trim(),
-          role: data.role,
-          password_hash: hash,
-          is_active: true,
-          is_locked: false,
-          requires_password_change: true,
-          modified_at: now,
+          ...updatePayload,
+          role: toLegacySystemRole(cleanRole),
         })
-        .eq('id', existing.id);
-      if (updErr) return { success: false, error: updErr.message };
-      return { success: true };
-    } else {
-      const { error: insErr } = await supabase.from('system_users').insert({
-        id: `usr-${Date.now()}`,
-        username: uname,
-        full_name: data.fullName.trim(),
-        email: mail,
-        role: data.role,
-        password_hash: hash,
-        is_active: true,
-        is_locked: false,
-        failed_login_count: 0,
-        requires_password_change: true,
-        created_at: now,
-        last_login: null,
-        modified_at: now,
-      });
-      if (insErr) return { success: false, error: insErr.message };
-      return { success: true };
+        .eq('id', matchedId);
+      error = retry.error;
     }
-  } catch (err: any) {
-    return { success: false, error: err?.message || 'Failed to sync user' };
+    if (error) return { success: false, error: error.message };
+    return { success: true };
+  }
+
+  const rawPassword = data.password?.trim() || INITIAL_USER_PASSWORD;
+  const passwordHash = await hashPassword(rawPassword);
+  const row = {
+    id: data.id || `usr-${Date.now()}`,
+    username: cleanUsername,
+    full_name: cleanName,
+    email: cleanEmail,
+    role: cleanRole,
+    password_hash: passwordHash,
+    is_active: data.isActive ?? true,
+    is_locked: data.isLocked ?? false,
+    failed_login_count: 0,
+    requires_password_change: true,
+    created_at: now,
+    modified_at: now,
+  };
+  let { error } = await supabase.from('system_users').insert(row);
+  if (isRoleCheckConstraintError(error)) {
+    dbRoleConstraintDetected = true;
+    const retry = await supabase.from('system_users').insert({
+      ...row,
+      role: toLegacySystemRole(cleanRole),
+    });
+    error = retry.error;
+  }
+
+  if (error) return { success: false, error: error.message };
+  return { success: true };
+}
+
+export async function deleteUnifiedSystemUser(
+  id: string,
+  meta?: { email?: string; fullName?: string }
+): Promise<void> {
+  const matchedId = await findMatchingSystemUserId({
+    id,
+    email: meta?.email,
+    fullName: meta?.fullName,
+  });
+  if (matchedId) {
+    await supabase.from('system_users').delete().eq('id', matchedId);
   }
 }

@@ -19,13 +19,15 @@ export type AppRole = (typeof APP_ROLES)[number];
 
 export interface AppRoleDefinition {
   name: string;
-  accessRole: AppRole;
+  accessRole?: AppRole;
+  custom?: boolean;
   builtIn?: boolean;
 }
 
 export interface RolePermissionMatrixRow {
   capability: string;
   rolePermissions?: Record<string, string>;
+  rolePermissionDefaults?: Record<string, string>;
   sysAdmin?: string;
   cae?: string;
   divHead?: string;
@@ -36,47 +38,52 @@ export interface RolePermissionMatrixRow {
 }
 
 export const DEFAULT_ROLE_DEFINITIONS: AppRoleDefinition[] = [
-  ...APP_ROLES.map((name) => ({
-    name,
-    accessRole: name,
-    builtIn: true,
-  })),
-  {
-    name: 'Supervising Auditor',
-    accessRole: 'Audit Supervisor',
-    builtIn: true,
-  },
+  { name: 'System administrator', accessRole: 'System administrator' },
+  { name: 'Chief Audit Executive', accessRole: 'Chief Audit Executive' },
+  { name: 'Audit Division Head', accessRole: 'Audit Division Head' },
+  { name: 'Audit Manager', accessRole: 'Audit Division Head' },
+  { name: 'Audit-in-Charge', accessRole: 'Audit-in-Charge' },
+  { name: 'Auditor', accessRole: 'Assisting Auditor' },
+  { name: 'Auditee', accessRole: 'Issue Owner (auditee)' },
 ];
 
-export function normalizeRole(raw?: string): AppRole {
-  if (!raw) return 'Assisting Auditor';
-  const trimmed = raw.trim();
+export function getConfiguredRoles(): AppRoleDefinition[] {
   if (typeof localStorage !== 'undefined') {
     try {
       const saved = localStorage.getItem('ams_master_app_roles');
-      const configuredRoles = saved ? JSON.parse(saved) as AppRoleDefinition[] : [];
-      const configuredRole = configuredRoles.find(
-        (role) => role.name.toLowerCase() === trimmed.toLowerCase()
-      );
-      if (configuredRole && configuredRole.accessRole.toLowerCase() !== trimmed.toLowerCase()) {
-        return normalizeRole(configuredRole.accessRole);
+      if (saved) {
+        const parsed = JSON.parse(saved) as AppRoleDefinition[];
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       }
-    } catch (error) {
-      console.error('Unable to read configured role access:', error);
+    } catch {
+      // ignore parse errors
     }
   }
-  if (trimmed.includes('System administrator')) return 'System administrator';
-  if (trimmed.includes('Chief Audit Executive')) return 'Chief Audit Executive';
-  if (trimmed.includes('Audit Committee Member')) return 'Audit Committee Member';
-  if (trimmed.includes('Executive Viewer')) return 'Executive Viewer';
-  if (trimmed.includes('Independent Reviewer')) return 'Independent Reviewer';
-  if (trimmed.includes('Audit Supervisor') || trimmed.includes('Supervising Auditor')) return 'Audit Supervisor';
-  if (trimmed.includes('Audit Division Head') || trimmed.includes('Deputy CAE') || trimmed.includes('Audit Manager')) return 'Audit Division Head';
-  if (trimmed.includes('Audit-in-Charge') || trimmed.includes('AIC') || trimmed.includes('Information Security Auditor')) return 'Audit-in-Charge';
-  if (trimmed.includes('Group Head')) return 'Group Head (auditee)';
-  if (trimmed.includes('Department Head')) return 'Department Head (auditee)';
-  if (trimmed.includes('Issue Owner') || trimmed === 'Auditee' || trimmed.includes('VP') || trimmed.includes('AVP') || trimmed.includes('Officer')) return 'Issue Owner (auditee)';
-  if (trimmed.includes('Assisting Auditor') || trimmed === 'Auditor') return 'Assisting Auditor';
+  return DEFAULT_ROLE_DEFINITIONS;
+}
+
+export function normalizeRole(raw?: string, configuredRolesOverride?: AppRoleDefinition[]): AppRole {
+  if (!raw) return 'Assisting Auditor';
+  const trimmed = raw.trim();
+  const configuredRoles = configuredRolesOverride ?? getConfiguredRoles();
+  const configuredRole = configuredRoles.find(
+    (role) => role.name.toLowerCase() === trimmed.toLowerCase()
+  );
+  if (configuredRole?.accessRole && APP_ROLES.includes(configuredRole.accessRole)) {
+    return configuredRole.accessRole;
+  }
+  if (trimmed.toLowerCase().includes('system administrator') || trimmed.toLowerCase() === 'admin') return 'System administrator';
+  if (trimmed.toLowerCase().includes('chief audit executive')) return 'Chief Audit Executive';
+  if (trimmed.toLowerCase().includes('audit committee member')) return 'Audit Committee Member';
+  if (trimmed.toLowerCase().includes('executive viewer')) return 'Executive Viewer';
+  if (trimmed.toLowerCase().includes('independent reviewer')) return 'Independent Reviewer';
+  if (trimmed.toLowerCase().includes('audit supervisor') || trimmed.toLowerCase().includes('supervising auditor')) return 'Audit Supervisor';
+  if (trimmed.toLowerCase().includes('audit division head') || trimmed.toLowerCase().includes('deputy cae') || trimmed.toLowerCase().includes('audit manager')) return 'Audit Division Head';
+  if (trimmed.toLowerCase().includes('audit-in-charge') || trimmed.toLowerCase().includes('aic') || trimmed.toLowerCase().includes('information security auditor')) return 'Audit-in-Charge';
+  if (trimmed.toLowerCase().includes('group head')) return 'Group Head (auditee)';
+  if (trimmed.toLowerCase().includes('department head')) return 'Department Head (auditee)';
+  if (trimmed.toLowerCase().includes('issue owner') || trimmed.toLowerCase() === 'auditee' || trimmed.includes('VP') || trimmed.includes('AVP') || trimmed.includes('Officer')) return 'Issue Owner (auditee)';
+  if (trimmed.toLowerCase().includes('assisting auditor') || trimmed.toLowerCase() === 'auditor') return 'Assisting Auditor';
   return 'Assisting Auditor';
 }
 
@@ -90,7 +97,41 @@ export interface RoleAuthorityInfo {
 }
 
 export function getRoleAuthorityInfo(role?: string): RoleAuthorityInfo {
+  const cleanRole = (role || '').trim().replace(/\s*\(Internal Audit\)\s*$/i, '');
+  const lower = cleanRole.toLowerCase();
   const norm = normalizeRole(role);
+
+  if (lower === 'audit manager') {
+    return {
+      label: 'Audit Manager · Review & Oversight',
+      shortRole: 'Audit Manager',
+      bg: 'bg-blue-100',
+      text: 'text-blue-900',
+      border: 'border-blue-300',
+      description: 'Audit engagement oversight, working paper review, and division coordination.',
+    };
+  }
+  if (lower === 'auditor') {
+    return {
+      label: 'Auditor · Fieldwork Execution',
+      shortRole: 'Auditor',
+      bg: 'bg-orange-100',
+      text: 'text-orange-900',
+      border: 'border-orange-300',
+      description: 'Fieldwork execution: perform assigned audit test steps and draft working notes.',
+    };
+  }
+  if (lower === 'auditee') {
+    return {
+      label: 'Auditee · Management Responses',
+      shortRole: 'Auditee',
+      bg: 'bg-emerald-100',
+      text: 'text-emerald-900',
+      border: 'border-emerald-300',
+      description: 'Business unit portal: view issued findings, submit management action plans, and upload remediation evidence.',
+    };
+  }
+
   switch (norm) {
     case 'System administrator':
       return {
@@ -148,37 +189,37 @@ export function getRoleAuthorityInfo(role?: string): RoleAuthorityInfo {
       };
     case 'Assisting Auditor':
       return {
-        label: 'Assisting Auditor · Testing Only',
-        shortRole: 'Assisting Auditor',
+        label: `${cleanRole || 'Auditor'} · Testing & Execution`,
+        shortRole: cleanRole || 'Auditor',
         bg: 'bg-orange-100',
         text: 'text-orange-900',
         border: 'border-orange-300',
-        description: 'Fieldwork execution: perform assigned audit test steps and draft working notes. (Cannot clear own notes or approve reports).',
+        description: 'Fieldwork execution: permissions governed by the Role Permission Matrix.',
       };
     case 'Audit Committee Member':
       return {
         label: 'Audit Committee Member · Read Only',
         shortRole: 'Audit Committee Member',
-        bg: 'bg-slate-100',
-        text: 'text-slate-900',
-        border: 'border-slate-300',
+        bg: 'bg-slate-100 dark:bg-white/10',
+        text: 'text-slate-900 dark:text-purple-100',
+        border: 'border-slate-300 dark:border-purple-300/20',
         description: 'Read-only oversight of audit plans, progress, and issues.',
       };
     case 'Executive Viewer':
       return {
         label: 'Executive Viewer · Read Only',
         shortRole: 'Executive Viewer',
-        bg: 'bg-slate-100',
-        text: 'text-slate-900',
-        border: 'border-slate-300',
+        bg: 'bg-slate-100 dark:bg-white/10',
+        text: 'text-slate-900 dark:text-purple-100',
+        border: 'border-slate-300 dark:border-purple-300/20',
         description: 'Read-only access to executive audit summaries and plans.',
       };
     case 'Group Head (auditee)':
     case 'Department Head (auditee)':
     case 'Issue Owner (auditee)':
       return {
-        label: `${norm} · Management Responses`,
-        shortRole: norm,
+        label: `${cleanRole || norm} · Management Responses`,
+        shortRole: cleanRole || norm,
         bg: 'bg-emerald-100',
         text: 'text-emerald-900',
         border: 'border-emerald-300',
@@ -187,24 +228,60 @@ export function getRoleAuthorityInfo(role?: string): RoleAuthorityInfo {
   }
 }
 
-export function canAccessTab(
-  userRole?: string,
-  tab?: MainTabId,
-  accessActive = true,
+export function getMatrixPermissionValue(
+  userRole: string | undefined,
+  capability: string,
   permissionMatrix?: RolePermissionMatrixRow[]
-): { allowed: boolean; reason?: string; requiredRole?: string } {
-  if (!accessActive) return { allowed: true };
-  const baseAccess = canAccessTabByRole(userRole, tab);
-  if (!baseAccess.allowed || !tab) return baseAccess;
+): string | undefined {
+  if (!permissionMatrix) return undefined;
+  const row = permissionMatrix.find((item) => item.capability === capability);
+  if (!row) return undefined;
 
-  const capability = getTabCapability(tab);
-  if (!capability || hasMatrixCapability(userRole, capability, permissionMatrix)) return baseAccess;
+  const trimmed = (userRole || '').trim().replace(/\s*\(Internal Audit\)\s*$/i, '');
+  if (trimmed && row.rolePermissions) {
+    const exactEntry = Object.entries(row.rolePermissions).find(
+      ([roleName]) => roleName.trim().toLowerCase() === trimmed.toLowerCase()
+    );
+    if (exactEntry !== undefined) return exactEntry[1];
 
-  return {
-    allowed: false,
-    reason: `Your role does not have permission for "${capability}" in the active role permission matrix.`,
-    requiredRole: 'A role granted this capability in the permission matrix',
-  };
+    // Also handle multi-role comma-separated headerSubtitle (e.g. "System administrator, Chief Audit Executive")
+    if (trimmed.includes(',')) {
+      const parts = trimmed.split(',').map((p) => p.trim().toLowerCase()).filter(Boolean);
+      const matchedEntries = Object.entries(row.rolePermissions).filter(([roleName]) =>
+        parts.includes(roleName.trim().toLowerCase())
+      );
+      const granted = matchedEntries.find(([, val]) => val.trim() !== '' && val.trim() !== '—');
+      if (granted) return granted[1];
+      if (matchedEntries.length > 0) return matchedEntries[0][1];
+    }
+  }
+
+  // Fallback to legacy column fields ONLY if the matrix row has no custom entry for this role yet
+  const lower = trimmed.toLowerCase();
+  if (lower === 'system administrator' || lower === 'admin' || lower.includes('system administrator')) {
+    return typeof row.sysAdmin === 'string' ? row.sysAdmin : 'Full';
+  }
+  if (lower.includes('chief audit executive')) {
+    return typeof row.cae === 'string' ? row.cae : '—';
+  }
+  if (lower.includes('audit division head') || lower.includes('audit manager')) {
+    return typeof row.divHead === 'string' ? row.divHead : '—';
+  }
+  if (lower.includes('audit supervisor') || lower.includes('supervising auditor') || lower.includes('independent reviewer')) {
+    return typeof row.supervising === 'string' ? row.supervising : '—';
+  }
+  if (lower.includes('audit-in-charge')) {
+    return typeof row.inCharge === 'string' ? row.inCharge : '—';
+  }
+  if (lower === 'auditor' || lower.includes('assisting auditor')) {
+    return typeof row.assisting === 'string' ? row.assisting : '—';
+  }
+  if (lower === 'auditee' || lower.includes('auditee')) {
+    return typeof row.auditee === 'string' ? row.auditee : '—';
+  }
+
+  // Brand-new custom role not yet configured in this row defaults to disabled until granted in the matrix
+  return '—';
 }
 
 export function hasMatrixCapability(
@@ -212,42 +289,61 @@ export function hasMatrixCapability(
   capability: string,
   permissionMatrix?: RolePermissionMatrixRow[]
 ): boolean {
-  if (!permissionMatrix) return true;
-  const row = permissionMatrix.find((item) => item.capability === capability);
-  if (!row) return true;
+  const permission = getMatrixPermissionValue(userRole, capability, permissionMatrix);
+  if (permission === undefined) return true;
+  return permission.trim() !== '' && permission.trim() !== '—';
+}
 
-  const normalizedRole = normalizeRole(userRole);
-  const configuredEntry = Object.entries(row.rolePermissions ?? {}).find(
-    ([roleName]) => normalizeRole(roleName) === normalizedRole
-  );
-  let permission = configuredEntry?.[1];
+export function canAccessTab(
+  userRole?: string,
+  tab?: MainTabId,
+  accessActive = true,
+  permissionMatrix?: RolePermissionMatrixRow[]
+): { allowed: boolean; reason?: string; requiredRole?: string } {
+  if (!accessActive || !tab) return { allowed: true };
+  if (tab === 'overview') return { allowed: true };
 
-  if (permission === undefined) {
-    const legacyField: Partial<Record<AppRole, keyof RolePermissionMatrixRow>> = {
-      'System administrator': 'sysAdmin',
-      'Chief Audit Executive': 'cae',
-      'Audit Division Head': 'divHead',
-      'Audit Supervisor': 'supervising',
-      'Independent Reviewer': 'supervising',
-      'Audit-in-Charge': 'inCharge',
-      'Assisting Auditor': 'assisting',
-      'Audit Committee Member': 'auditee',
-      'Group Head (auditee)': 'auditee',
-      'Department Head (auditee)': 'auditee',
-      'Issue Owner (auditee)': 'auditee',
-    };
-    if (normalizedRole === 'Executive Viewer') {
-      permission = capability.startsWith('System Setup,') ||
-        capability.startsWith('User Accounts & Role Assignments')
-        ? '—'
-        : 'View';
+  // When the configurable Role Permission Matrix is active, honor it directly
+  if (permissionMatrix && permissionMatrix.length > 0) {
+    if (tab === 'fieldwork') {
+      const fieldworkCaps = [
+        'Stage 02 Notification & Kickoff Memo',
+        'Stage 03 Working Papers — Prepare & Submit',
+        'Stage 03 Tier 1 Independent Quality Review',
+        'Stage 03 Tier 2 Head of Internal Audit Sign-Off',
+        'Stage 04 Exit Conference & Management Responses',
+        'Stage 05 Final Audit Report Issuance',
+      ];
+      const existingFieldworkRows = fieldworkCaps.filter((cap) =>
+        permissionMatrix.some((row) => row.capability === cap)
+      );
+      if (existingFieldworkRows.length > 0) {
+        const hasAnyFieldwork = existingFieldworkRows.some((cap) =>
+          hasMatrixCapability(userRole, cap, permissionMatrix)
+        );
+        if (hasAnyFieldwork) return { allowed: true };
+        return {
+          allowed: false,
+          reason: 'Your role does not have permission for any Fieldwork capability in the configured role permission matrix.',
+          requiredRole: 'A role granted fieldwork permissions in the Role Permission Matrix',
+        };
+      }
     } else {
-      const field = legacyField[normalizedRole];
-      const legacyPermission = field ? row[field] : undefined;
-      permission = typeof legacyPermission === 'string' ? legacyPermission : '—';
+      const capability = getTabCapability(tab);
+      if (capability && permissionMatrix.some((row) => row.capability === capability)) {
+        if (hasMatrixCapability(userRole, capability, permissionMatrix)) {
+          return { allowed: true };
+        }
+        return {
+          allowed: false,
+          reason: `Your role does not have permission for "${capability}" in the configured role permission matrix.`,
+          requiredRole: 'A role granted this capability in the Role Permission Matrix',
+        };
+      }
     }
   }
-  return permission.trim() !== '' && permission.trim() !== '—';
+
+  return canAccessTabByRole(userRole, tab);
 }
 
 const getTabCapability = (tab: MainTabId): string | undefined => {
@@ -301,7 +397,6 @@ function canAccessTabByRole(
     };
   }
 
-  // Assisting Auditor restrictions
   if (norm === 'Assisting Auditor') {
     if (tab === 'setup' || tab === 'settings' || tab === 'master-data') {
       return {
@@ -313,19 +408,7 @@ function canAccessTabByRole(
     return { allowed: true };
   }
 
-  // Audit-in-Charge restrictions
-  if (norm === 'Audit-in-Charge') {
-    if (tab === 'setup' || tab === 'settings') {
-      return {
-        allowed: false,
-        reason: 'System environment settings and checklist setup require System Administrator authority.',
-        requiredRole: 'System Administrator',
-      };
-    }
-    return { allowed: true };
-  }
-
-  if (norm === 'Audit Supervisor') {
+  if (norm === 'Audit-in-Charge' || norm === 'Audit Supervisor' || norm === 'Audit Division Head') {
     if (tab === 'setup' || tab === 'settings') {
       return {
         allowed: false,
@@ -336,19 +419,6 @@ function canAccessTabByRole(
     return { allowed: true };
   }
 
-  // Audit Division Head restrictions
-  if (norm === 'Audit Division Head') {
-    if (tab === 'setup' || tab === 'settings') {
-      return {
-        allowed: false,
-        reason: 'System settings and checklist setup require System Administrator authority.',
-        requiredRole: 'System Administrator',
-      };
-    }
-    return { allowed: true };
-  }
-
-  // Chief Audit Executive restrictions
   if (norm === 'Chief Audit Executive') {
     if (tab === 'settings') {
       return {
@@ -363,13 +433,42 @@ function canAccessTabByRole(
   return { allowed: true };
 }
 
+function isWritePermission(val?: string): boolean {
+  if (!val) return false;
+  const v = val.trim().toLowerCase();
+  if (!v || v === '—' || v === 'view' || v === 'view all' || v === 'read issued report') return false;
+  return true;
+}
+
 export function canPerformAction(
   user: UserProfile,
   action: 'manage_users' | 'clear_working_note' | 'approve_cae_report' | 'edit_universe' | 'edit_annual_plan' | 'configure_master_data',
-  accessActive = true
+  accessActive = true,
+  permissionMatrix?: RolePermissionMatrixRow[]
 ): { allowed: boolean; reason?: string } {
   if (!accessActive) return { allowed: true };
-  const role = normalizeRole(user.headerSubtitle || user.roleTitle);
+  const rawRole = user.headerSubtitle || user.roleTitle;
+  const role = normalizeRole(rawRole);
+
+  if (permissionMatrix && permissionMatrix.length > 0) {
+    const capMap: Record<typeof action, string> = {
+      manage_users: 'User Accounts & Role Assignments (Access)',
+      clear_working_note: 'Stage 03 Tier 1 Independent Quality Review',
+      approve_cae_report: 'Stage 05 Final Audit Report Issuance',
+      edit_universe: 'Audit Universe & Inherent Risk Scoring',
+      edit_annual_plan: 'Annual Audit Plan & Budgeted Hours',
+      configure_master_data: 'System Setup, Master Data & Settings',
+    };
+    const cap = capMap[action];
+    const perm = getMatrixPermissionValue(rawRole, cap, permissionMatrix);
+    if (perm !== undefined) {
+      if (isWritePermission(perm)) return { allowed: true };
+      return {
+        allowed: false,
+        reason: `Your role (${rawRole || role}) has "${perm || '—'}" permission for "${cap}" in the Role Permission Matrix.`,
+      };
+    }
+  }
 
   switch (action) {
     case 'manage_users':

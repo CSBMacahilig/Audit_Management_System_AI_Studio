@@ -4,6 +4,8 @@ export const DEFAULT_AUDIT_DIVISION_RISK_SCALES: AuditDivisionRiskScale[] = [
   {
     id: 'branch-assurance',
     name: 'Branch Assurance',
+    minScore: 0,
+    maxScore: 10,
     highMinScore: 7,
     mediumMinScore: 4,
     highCycleMonths: 12,
@@ -16,6 +18,8 @@ export const DEFAULT_AUDIT_DIVISION_RISK_SCALES: AuditDivisionRiskScale[] = [
   {
     id: 'head-office-assurance',
     name: 'Head Office Assurance',
+    minScore: 0,
+    maxScore: 10,
     highMinScore: 7,
     mediumMinScore: 4,
     highCycleMonths: 12,
@@ -28,6 +32,8 @@ export const DEFAULT_AUDIT_DIVISION_RISK_SCALES: AuditDivisionRiskScale[] = [
   {
     id: 'information-system-assurance',
     name: 'Information System Assurance',
+    minScore: 0,
+    maxScore: 10,
     highMinScore: 7,
     mediumMinScore: 4,
     highCycleMonths: 12,
@@ -40,6 +46,8 @@ export const DEFAULT_AUDIT_DIVISION_RISK_SCALES: AuditDivisionRiskScale[] = [
   {
     id: 'audit-excellence-pre-implementation-reviews',
     name: 'Audit Excellence & Pre-Implementation Reviews',
+    minScore: 0,
+    maxScore: 10,
     highMinScore: 7,
     mediumMinScore: 4,
     highCycleMonths: 12,
@@ -52,6 +60,8 @@ export const DEFAULT_AUDIT_DIVISION_RISK_SCALES: AuditDivisionRiskScale[] = [
   {
     id: 'data-analytics-investigations-special-audits',
     name: 'Data Analytics, Investigations and Special Audits',
+    minScore: 0,
+    maxScore: 10,
     highMinScore: 7,
     mediumMinScore: 4,
     highCycleMonths: 12,
@@ -62,6 +72,20 @@ export const DEFAULT_AUDIT_DIVISION_RISK_SCALES: AuditDivisionRiskScale[] = [
     lowFieldworkWeeks: 3,
   },
 ];
+
+export function getScaleMinScore(scale?: AuditDivisionRiskScale): number {
+  return typeof scale?.minScore === 'number' && Number.isFinite(scale.minScore)
+    ? scale.minScore
+    : 0;
+}
+
+export function getScaleMaxScore(scale?: AuditDivisionRiskScale): number {
+  if (typeof scale?.maxScore === 'number' && Number.isFinite(scale.maxScore)) {
+    return scale.maxScore;
+  }
+  if (scale && scale.highMinScore > 10) return 25;
+  return 10;
+}
 
 export function getAuditRiskLevel(
   score: number,
