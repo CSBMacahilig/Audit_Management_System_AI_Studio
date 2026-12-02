@@ -3669,6 +3669,9 @@ const isAuditeeRole = (role: string): boolean =>
 
 const normalizeLegacyRoleLabel = (role: string): string => {
   const trimmed = role.trim().replace(/\s*\(Internal Audit\)\s*$/i, '').trim();
+  if (/^auditee(?:$|\s*[·-])/i.test(trimmed)) {
+    return trimmed.replace(/^auditee/i, 'Issue Owner (auditee)');
+  }
   return trimmed || 'Auditor';
 };
 
@@ -4576,7 +4579,12 @@ export const MasterDataSetupAccessView: React.FC<{
   useEffect(() => {
     fetchMasterData<AppRoleDefinition[]>('app_roles', []).then((roles) => {
       if (Array.isArray(roles) && roles.length > 0) {
-        const customOnly = roles.filter((r) => r.custom && r.name?.trim());
+        const customOnly = roles
+          .filter((r) => r.custom && r.name?.trim())
+          .map((r) => ({
+            ...r,
+            name: r.name.trim().toLowerCase() === 'auditee' ? 'Issue Owner (auditee)' : r.name,
+          }));
         setCustomRolesState(customOnly);
         if (!hasUserProfilesRef.current) {
           const savedNames = roles

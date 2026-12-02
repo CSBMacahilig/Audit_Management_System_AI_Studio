@@ -261,11 +261,19 @@ export default function App() {
           sysMap[p.id] ||
           (cleanEmail ? sysMap[cleanEmail] : undefined) ||
           sysMap[`name:${p.name.trim().toLowerCase()}`];
+        const role = resolveAuditRoleLabel(p.headerSubtitle, p.roleTitle);
+        const legacyRole = p.headerSubtitle.replace(/\s*\(Internal Audit\)\s*$/i, '').trim().toLowerCase();
+        const normalizedProfile = legacyRole === 'auditee'
+          ? { ...p, headerSubtitle: role }
+          : p;
         if (!sys) {
-          return regEmail && !p.email ? { ...p, email: regEmail } : p;
+          return {
+            ...normalizedProfile,
+            ...(regEmail && !p.email ? { email: regEmail } : {}),
+          };
         }
         return {
-          ...p,
+          ...normalizedProfile,
           email: p.email || sys.email || regEmail,
           accountStatus: (sys.isActive ? 'Active' : 'Inactive') as UserProfile['accountStatus'],
           isLocked: sys.isLocked,
@@ -290,7 +298,12 @@ export default function App() {
         });
       });
       const customRoles = Array.isArray(roles)
-        ? roles.filter((r) => r.custom && r.name?.trim())
+        ? roles
+            .filter((r) => r.custom && r.name?.trim())
+            .map((r) => ({
+              ...r,
+              name: r.name.trim().toLowerCase() === 'auditee' ? 'Issue Owner (auditee)' : r.name,
+            }))
         : [];
       const syncedRoles = mergeWithDefaultRoles(profileRoleNames, customRoles);
       if (syncedRoles.length > 0) {

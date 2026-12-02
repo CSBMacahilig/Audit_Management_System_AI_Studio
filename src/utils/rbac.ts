@@ -165,8 +165,8 @@ export function getRoleAuthorityInfo(role?: string): RoleAuthorityInfo {
   }
   if (lower === 'auditee') {
     return {
-      label: 'Auditee · Management Responses',
-      shortRole: 'Auditee',
+      label: 'Issue Owner (auditee) · Management Responses',
+      shortRole: 'Issue Owner (auditee)',
       bg: 'bg-emerald-100',
       text: 'text-emerald-900',
       border: 'border-emerald-300',

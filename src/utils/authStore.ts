@@ -114,11 +114,13 @@ export function deriveUsername(email: string, fullName: string): string {
 export function resolveAuditRoleLabel(headerSubtitle?: string | null, roleTitle?: string | null): string {
   const primary = (headerSubtitle ?? '').trim();
   if (primary) {
-    return primary.replace(/\s*\(Internal Audit\)\s*$/i, '').trim();
+    const role = primary.replace(/\s*\(Internal Audit\)\s*$/i, '').trim();
+    return role.toLowerCase() === 'auditee' ? 'Issue Owner (auditee)' : role;
   }
   const secondary = (roleTitle ?? '').trim();
   if (secondary) {
-    return secondary.replace(/\s*\(Internal Audit\)\s*$/i, '').trim();
+    const role = secondary.replace(/\s*\(Internal Audit\)\s*$/i, '').trim();
+    return role.toLowerCase() === 'auditee' ? 'Issue Owner (auditee)' : role;
   }
   return 'Auditor';
 }
