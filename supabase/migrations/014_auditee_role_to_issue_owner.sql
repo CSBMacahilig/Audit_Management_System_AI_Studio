@@ -99,29 +99,31 @@ where md.id = 'access_users_registry'
 
 update public.master_data as md
 set data = (
-  select coalesce(jsonb_agg(
-    case
-      when jsonb_typeof(base->'rolePermissionDefaults') = 'object'
-        and (base->'rolePermissionDefaults') ? 'Auditee'
-      then jsonb_set(
-        base,
-        '{rolePermissionDefaults}',
-        jsonb_set(
-          (base->'rolePermissionDefaults') - 'Auditee',
-          '{Issue Owner (auditee)}',
-          coalesce(
-            base->'rolePermissionDefaults'->'Issue Owner (auditee)',
-            base->'rolePermissionDefaults'->'Auditee'
+  select coalesce(
+    jsonb_agg(
+      case
+        when jsonb_typeof(base->'rolePermissionDefaults') = 'object'
+          and (base->'rolePermissionDefaults') ? 'Auditee'
+        then jsonb_set(
+          base,
+          '{rolePermissionDefaults}',
+          jsonb_set(
+            (base->'rolePermissionDefaults') - 'Auditee',
+            '{Issue Owner (auditee)}',
+            coalesce(
+              base->'rolePermissionDefaults'->'Issue Owner (auditee)',
+              base->'rolePermissionDefaults'->'Auditee'
+            ),
+            true
           ),
           true
-        ),
-        true
-      )
-      else base
-    end
-    order by ordinal
+        )
+        else base
+      end
+      order by ordinal
+    ),
+    '[]'::jsonb
   )
-  ), '[]'::jsonb)
   from (
     select
       ordinal,
