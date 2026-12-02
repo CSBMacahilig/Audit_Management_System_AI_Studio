@@ -6,7 +6,9 @@ export type MainTabId =
   | 'annual-plan'
   | 'timeline'
   | 'fieldwork'
+  | 'my-audits'
   | 'issues'
+  | 'readme'
   | 'master-data'
   | 'settings'
   | 'setup'
@@ -337,19 +339,54 @@ export interface AuditorDivisionAssignment {
   updatedBy?: string;
 }
 
+export type WorkingNoteStatus =
+  | 'Draft'
+  | 'For head review'
+  | 'Returned'
+  | 'Returned by head'
+  | 'For independent review'
+  | 'Returned by reviewer'
+  | 'Cleared';
+
+export interface WorkingNoteVersion {
+  version: number;
+  at: string;
+  by: string;
+  action: string;
+  procedure: string;
+  conclusion: string;
+  observations?: string;
+  status: string;
+  hasException?: boolean;
+}
+
+export interface WorkingNoteComment {
+  id: string;
+  at: string;
+  by: string;
+  role: string;
+  text: string;
+  visibility?: 'Internal' | 'Shared with auditee';
+}
+
 export interface WorkingNote {
   id: string;
   ref: string;
   title: string;
   controlArea: string;
   author: string;
-  status: 'Cleared' | 'For head review' | 'For independent review' | 'Draft' | 'Returned';
+  status: WorkingNoteStatus;
   hasException: boolean;
   updatedAt: string;
   testingProcedure: string;
   observations?: string;
   conclusion: string;
   reviewerComments?: string;
+  shared?: boolean;
+  sharedAt?: string;
+  sharedBy?: string;
+  versions?: WorkingNoteVersion[];
+  comments?: WorkingNoteComment[];
   addedBy?: string;
   modifiedBy?: string;
   modifiedAt?: string;
@@ -383,6 +420,100 @@ export interface TimelineActivity {
   completedDate?: string;
   status: 'Completed' | 'Past due' | 'Pending';
   stageId: LifecycleStageId;
+}
+
+export interface EngagementMilestone {
+  id: string;
+  key: string;
+  label: string;
+  startDate: string;
+  endDate: string;
+  owner: string;
+  stageId: LifecycleStageId;
+  done: boolean;
+  doneAt?: string;
+}
+
+export type EngagementTeamRole =
+  | 'Engagement supervisor'
+  | 'Audit-in-charge'
+  | 'Staff auditor'
+  | 'IT auditor'
+  | 'Subject-matter expert';
+
+export interface EngagementTeamMember {
+  name: string;
+  role: EngagementTeamRole;
+  hours: number;
+  indep: boolean;
+  indepDate?: string;
+}
+
+export type PreFieldworkDocKey = 'NL' | 'TA' | 'TL' | 'DRL';
+export type PreFieldworkDocStatus = 'Draft' | 'For signature' | 'Signed' | 'Sent';
+
+export interface PreFieldworkDoc {
+  key: PreFieldworkDocKey;
+  label: string;
+  status: PreFieldworkDocStatus;
+  signer?: string;
+  signedAt?: string;
+  sentAt?: string;
+  sentTo?: string;
+  drlDue?: string;
+  drlItems?: string[];
+  notes?: string;
+}
+
+export interface DocumentRequestMessage {
+  id: string;
+  at: string;
+  by: string;
+  role: string;
+  text: string;
+}
+
+export interface EngagementDocumentRequest {
+  id: string;
+  title: string;
+  source?: string;
+  requestedAt: string;
+  requestedBy: string;
+  dueDate: string;
+  status: 'Requested' | 'Submitted' | 'Returned' | 'Accepted' | 'Not applicable';
+  fileIds: string[];
+  messages: DocumentRequestMessage[];
+}
+
+export interface EngagementRescheduleEntry {
+  id: string;
+  at: string;
+  by: string;
+  oldStart: string;
+  oldEnd: string;
+  newStart: string;
+  newEnd: string;
+  reason: string;
+  newStatus?: string;
+}
+
+export interface ReportWorkflowFindingEntry {
+  findingId: string;
+  included: boolean;
+  exclusionReason?: string;
+}
+
+export interface EngagementReportWorkflow {
+  includedFindings: Record<string, { included: boolean; exclusionReason?: string }>;
+  leadReturnNote?: string;
+  caeReturnNote?: string;
+  submittedAt?: string;
+  submittedBy?: string;
+  leadApprovedAt?: string;
+  leadApprovedBy?: string;
+  caeApprovedAt?: string;
+  caeApprovedBy?: string;
+  issuedFileId?: string;
 }
 
 export interface AuditFile {
@@ -439,10 +570,19 @@ export interface AuditEngagement {
   timelineActivities: TimelineActivity[];
   files: AuditFile[];
   activityLog: ActivityLogItem[];
-  reportStatus: 'Draft' | 'Submitted to Lead' | 'Approved by Lead' | 'Approved by CAE';
+  reportStatus: 'Draft' | 'Submitted to Lead' | 'Returned by lead' | 'Approved by Lead' | 'Returned by CAE' | 'Approved by CAE';
   reportRating?: string;
   reportRef: string;
   executiveSummary: string;
+  complexity?: string;
+  cycleOf?: string;
+  teamMembers?: EngagementTeamMember[];
+  workflowMilestones?: EngagementMilestone[];
+  preFieldworkDocs?: Record<PreFieldworkDocKey, PreFieldworkDoc>;
+  documentRequests?: EngagementDocumentRequest[];
+  auditeeContacts?: string[];
+  rescheduleHistory?: EngagementRescheduleEntry[];
+  reportWorkflow?: EngagementReportWorkflow;
   addedBy?: string;
   modifiedBy?: string;
   modifiedAt?: string;
@@ -2166,6 +2306,47 @@ export const FULL_UNIVERSE_RECORDS: UniverseRecord[] = [
   })),
 ];
 
+export type IssueWorkflowStatus =
+  | 'Overdue'
+  | 'In progress'
+  | 'Open'
+  | 'Extension requested'
+  | 'For validation'
+  | 'For auditee head approval'
+  | 'For auditor review'
+  | 'For engagement lead approval'
+  | 'For independent review'
+  | 'Returned by auditor'
+  | 'Rejected by engagement lead'
+  | 'Closed';
+
+export interface IssueUpdateEntry {
+  id: string;
+  at: string;
+  by: string;
+  role: string;
+  kind: 'progress' | 'closure' | 'extension' | 'reassign' | 'decision';
+  note: string;
+  progressPct?: number;
+  evidenceRef?: string;
+}
+
+export interface IssuePendingRequest {
+  id: string;
+  kind: 'extension' | 'reassign' | 'closure';
+  requestedAt: string;
+  requestedBy: string;
+  reason: string;
+  requestedDate?: string;
+  requestedOwner?: string;
+  requestedUnit?: string;
+  evidenceRef?: string;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  decidedAt?: string;
+  decidedBy?: string;
+  decisionNote?: string;
+}
+
 export interface IssueRegisterItem {
   id: string;
   ref: string;
@@ -2181,10 +2362,22 @@ export interface IssueRegisterItem {
   daysStatus: string;
   isOverdue: boolean;
   isDueSoon: boolean;
-  status: 'Overdue' | 'In progress' | 'Open' | 'Extension requested' | 'For validation' | 'Closed';
+  status: IssueWorkflowStatus;
   actionPlanSummary: string;
   evidenceNote?: string;
   extensionReason?: string;
+  progress?: number;
+  monitor?: string;
+  approver?: string;
+  escalation?: string;
+  auditeeHead?: string;
+  linkedFindingId?: string;
+  contested?: boolean;
+  closedAt?: string;
+  closedBy?: string;
+  updates?: IssueUpdateEntry[];
+  pendingRequest?: IssuePendingRequest;
+  requests?: IssuePendingRequest[];
   addedBy?: string;
   modifiedBy?: string;
   modifiedAt?: string;

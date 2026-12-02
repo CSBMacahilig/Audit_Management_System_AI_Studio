@@ -1,7 +1,7 @@
 import React from 'react';
 import { MainTabId, UserProfile } from '../data/auditData';
 import { getRoleAuthorityInfo } from '../utils/rbac';
-import { ShieldAlert, ArrowLeft, Users } from 'lucide-react';
+import { ShieldAlert, ArrowLeft } from 'lucide-react';
 
 interface AccessGuardProps {
   tabName: string;
@@ -10,7 +10,6 @@ interface AccessGuardProps {
   reason?: string;
   requiredRole?: string;
   onGoToOverview: () => void;
-  onSwitchRole?: () => void;
   onBypassSimulation?: () => void;
 }
 
@@ -20,7 +19,6 @@ export const AccessGuard: React.FC<AccessGuardProps> = ({
   reason,
   requiredRole,
   onGoToOverview,
-  onSwitchRole,
   onBypassSimulation,
 }) => {
   const roleInfo = getRoleAuthorityInfo(currentUser.headerSubtitle || currentUser.roleTitle);
@@ -71,17 +69,6 @@ export const AccessGuard: React.FC<AccessGuardProps> = ({
           <ArrowLeft className="w-3.5 h-3.5" />
           Return to Overview
         </button>
-
-        {onSwitchRole && (
-          <button
-            type="button"
-            onClick={onSwitchRole}
-            className="inline-flex items-center gap-1.5 px-4 py-2 bg-white/80 dark:bg-white/10 hover:bg-white dark:hover:bg-white/15 text-slate-800 dark:text-purple-100 text-xs font-semibold rounded-xl border border-slate-300 dark:border-purple-300/20 shadow-2xs transition-colors cursor-pointer"
-          >
-            <Users className="w-3.5 h-3.5 text-[#492785] dark:text-purple-300" />
-            Switch Audit Role
-          </button>
-        )}
 
         {onBypassSimulation && (
           <button

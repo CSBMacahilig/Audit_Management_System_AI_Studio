@@ -98,3 +98,17 @@ export function nextUniqueYearIdentifier(
   }
   return formatYearIdentifier(prefix, safeYear, seq);
 }
+
+export function createUniqueRecordId(prefix: string): string {
+  const cleanPrefix = prefix.trim().toLowerCase() || 'rec';
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().slice(0, 8)
+      : Math.random().toString(36).slice(2, 10);
+  return `${cleanPrefix}-${Date.now().toString(36)}-${rand}`;
+}
+
+export function createActivityLogId(): string {
+  return createUniqueRecordId('act');
+}
+

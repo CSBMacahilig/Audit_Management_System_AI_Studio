@@ -38,6 +38,46 @@ import { DEFAULT_AUDIT_DIVISION_RISK_SCALES } from './riskScale';
 
 const USE_AMS_EDGE_API = import.meta.env.VITE_USE_AMS_EDGE_API === 'true';
 const CUSTOM_DIVISION_MAP_KEY = 'custom_audit_division_assignments';
+const ENGAGEMENT_WORKFLOW_EXTRAS_KEY = 'engagement_workflow_extras';
+const WORKING_NOTE_WORKFLOW_EXTRAS_KEY = 'working_note_workflow_extras';
+const ISSUE_WORKFLOW_EXTRAS_KEY = 'issue_workflow_extras';
+
+interface EngagementWorkflowExtras {
+  complexity?: AuditEngagement['complexity'];
+  cycleOf?: AuditEngagement['cycleOf'];
+  teamMembers?: AuditEngagement['teamMembers'];
+  workflowMilestones?: AuditEngagement['workflowMilestones'];
+  preFieldworkDocs?: AuditEngagement['preFieldworkDocs'];
+  documentRequests?: AuditEngagement['documentRequests'];
+  auditeeContacts?: AuditEngagement['auditeeContacts'];
+  rescheduleHistory?: AuditEngagement['rescheduleHistory'];
+  reportWorkflow?: AuditEngagement['reportWorkflow'];
+}
+
+interface WorkingNoteWorkflowExtras {
+  status?: WorkingNote['status'];
+  shared?: boolean;
+  sharedAt?: string;
+  sharedBy?: string;
+  versions?: WorkingNote['versions'];
+  comments?: WorkingNote['comments'];
+}
+
+interface IssueWorkflowExtras {
+  status?: IssueRegisterItem['status'];
+  progress?: number;
+  monitor?: string;
+  approver?: string;
+  escalation?: string;
+  auditeeHead?: string;
+  linkedFindingId?: string;
+  contested?: boolean;
+  closedAt?: string;
+  closedBy?: string;
+  updates?: IssueRegisterItem['updates'];
+  pendingRequest?: IssueRegisterItem['pendingRequest'];
+  requests?: IssueRegisterItem['requests'];
+}
 
 async function saveCustomDivisionAssignment(
   kind: 'engagement' | 'universe',
@@ -55,6 +95,73 @@ async function saveCustomDivisionAssignment(
     delete next[key];
   }
   await saveMasterData(CUSTOM_DIVISION_MAP_KEY, next);
+}
+
+async function saveEngagementWorkflowExtras(eng: AuditEngagement): Promise<void> {
+  const existing = await fetchMasterData<Record<string, EngagementWorkflowExtras>>(
+    ENGAGEMENT_WORKFLOW_EXTRAS_KEY,
+    {}
+  );
+  const next: Record<string, EngagementWorkflowExtras> = {
+    ...existing,
+    [eng.id]: {
+      ...(eng.complexity ? { complexity: eng.complexity } : {}),
+      ...(eng.cycleOf ? { cycleOf: eng.cycleOf } : {}),
+      ...(eng.teamMembers ? { teamMembers: eng.teamMembers } : {}),
+      ...(eng.workflowMilestones ? { workflowMilestones: eng.workflowMilestones } : {}),
+      ...(eng.preFieldworkDocs ? { preFieldworkDocs: eng.preFieldworkDocs } : {}),
+      ...(eng.documentRequests ? { documentRequests: eng.documentRequests } : {}),
+      ...(eng.auditeeContacts ? { auditeeContacts: eng.auditeeContacts } : {}),
+      ...(eng.rescheduleHistory ? { rescheduleHistory: eng.rescheduleHistory } : {}),
+      ...(eng.reportWorkflow ? { reportWorkflow: eng.reportWorkflow } : {}),
+    },
+  };
+  await saveMasterData(ENGAGEMENT_WORKFLOW_EXTRAS_KEY, next);
+}
+
+async function saveWorkingNoteWorkflowExtras(note: WorkingNote): Promise<void> {
+  const existing = await fetchMasterData<Record<string, WorkingNoteWorkflowExtras>>(
+    WORKING_NOTE_WORKFLOW_EXTRAS_KEY,
+    {}
+  );
+  const next: Record<string, WorkingNoteWorkflowExtras> = {
+    ...existing,
+    [note.id]: {
+      status: note.status,
+      ...(note.shared !== undefined ? { shared: note.shared } : {}),
+      ...(note.sharedAt ? { sharedAt: note.sharedAt } : {}),
+      ...(note.sharedBy ? { sharedBy: note.sharedBy } : {}),
+      ...(note.versions ? { versions: note.versions } : {}),
+      ...(note.comments ? { comments: note.comments } : {}),
+    },
+  };
+  await saveMasterData(WORKING_NOTE_WORKFLOW_EXTRAS_KEY, next);
+}
+
+async function saveIssueWorkflowExtras(issue: IssueRegisterItem): Promise<void> {
+  const existing = await fetchMasterData<Record<string, IssueWorkflowExtras>>(
+    ISSUE_WORKFLOW_EXTRAS_KEY,
+    {}
+  );
+  const next: Record<string, IssueWorkflowExtras> = {
+    ...existing,
+    [issue.id]: {
+      status: issue.status,
+      ...(issue.progress !== undefined ? { progress: issue.progress } : {}),
+      ...(issue.monitor ? { monitor: issue.monitor } : {}),
+      ...(issue.approver ? { approver: issue.approver } : {}),
+      ...(issue.escalation ? { escalation: issue.escalation } : {}),
+      ...(issue.auditeeHead ? { auditeeHead: issue.auditeeHead } : {}),
+      ...(issue.linkedFindingId ? { linkedFindingId: issue.linkedFindingId } : {}),
+      ...(issue.contested !== undefined ? { contested: issue.contested } : {}),
+      ...(issue.closedAt ? { closedAt: issue.closedAt } : {}),
+      ...(issue.closedBy ? { closedBy: issue.closedBy } : {}),
+      ...(issue.updates ? { updates: issue.updates } : {}),
+      ...(issue.pendingRequest ? { pendingRequest: issue.pendingRequest } : {}),
+      ...(issue.requests ? { requests: issue.requests } : {}),
+    },
+  };
+  await saveMasterData(ISSUE_WORKFLOW_EXTRAS_KEY, next);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -292,15 +399,18 @@ function rowToUserProfile(row: any): UserProfile {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export async function fetchEngagements(): Promise<AuditEngagement[]> {
-  const [engRes, wnRes, fndRes, taRes, fileRes, logRes, customDivisions] = await Promise.all([
-    supabase.from('engagements').select('*').order('ref'),
-    supabase.from('working_notes').select('*').order('created_at'),
-    supabase.from('findings').select('*').order('created_at'),
-    supabase.from('timeline_activities').select('*').order('created_at'),
-    supabase.from('engagement_files').select('*').order('created_at', { ascending: false }),
-    supabase.from('activity_logs').select('*').order('created_at', { ascending: false }),
-    fetchMasterData<Record<string, string>>(CUSTOM_DIVISION_MAP_KEY, {}),
-  ]);
+  const [engRes, wnRes, fndRes, taRes, fileRes, logRes, customDivisions, engExtrasMap, wnExtrasMap] =
+    await Promise.all([
+      supabase.from('engagements').select('*').order('ref'),
+      supabase.from('working_notes').select('*').order('created_at'),
+      supabase.from('findings').select('*').order('created_at'),
+      supabase.from('timeline_activities').select('*').order('created_at'),
+      supabase.from('engagement_files').select('*').order('created_at', { ascending: false }),
+      supabase.from('activity_logs').select('*').order('created_at', { ascending: false }),
+      fetchMasterData<Record<string, string>>(CUSTOM_DIVISION_MAP_KEY, {}),
+      fetchMasterData<Record<string, EngagementWorkflowExtras>>(ENGAGEMENT_WORKFLOW_EXTRAS_KEY, {}),
+      fetchMasterData<Record<string, WorkingNoteWorkflowExtras>>(WORKING_NOTE_WORKFLOW_EXTRAS_KEY, {}),
+    ]);
 
   if (engRes.error) { console.error('fetchEngagements:', engRes.error.message); return []; }
 
@@ -310,13 +420,27 @@ export async function fetchEngagements(): Promise<AuditEngagement[]> {
     const resolvedRow = !row.audit_division_id && customDivisions[`engagement:${id}`]
       ? { ...row, audit_division_id: customDivisions[`engagement:${id}`] }
       : row;
+    const engExtras = engExtrasMap[id] ?? {};
     const engagement = rowToEngagement(resolvedRow, {
-      workingNotes: (wnRes.data ?? []).filter((r) => r.engagement_id === id).map(rowToWorkingNote),
+      workingNotes: (wnRes.data ?? [])
+        .filter((r) => r.engagement_id === id)
+        .map((r) => {
+          const base = rowToWorkingNote(r);
+          const wnExtra = wnExtrasMap[base.id];
+          return wnExtra
+            ? {
+                ...base,
+                ...wnExtra,
+                status: wnExtra.status || base.status,
+              }
+            : base;
+        }),
       findings: (fndRes.data ?? []).filter((r) => r.engagement_id === id).map(rowToFinding),
       timelineActivities: (taRes.data ?? []).filter((r) => r.engagement_id === id).map(rowToTimeline),
       files: (fileRes.data ?? []).filter((r) => r.engagement_id === id).map(rowToFile),
       activityLog: (logRes.data ?? []).filter((r) => r.engagement_id === id).map(rowToActivityLog),
     });
+    Object.assign(engagement, engExtras);
     const refKey = engagement.ref.trim().toUpperCase();
     if (seenRefs.has(refKey) && row.ref) {
       engagement.ref = String(row.ref).trim();
@@ -431,12 +555,18 @@ export async function upsertEngagement(eng: AuditEngagement): Promise<string | n
     console.error('upsertEngagement:', error.message);
     return error.message;
   }
+  await saveEngagementWorkflowExtras(eng);
   return null;
 }
 
 export async function upsertWorkingNote(engagementId: string, note: WorkingNote): Promise<string | null> {
   const actor = getCurrentAccountEmail();
   const modifiedAt = new Date().toISOString();
+  // Map extended statuses to DB-safe legacy enum while full state lives in working_note_workflow_extras
+  const dbSafeStatus =
+    note.status === 'Returned by head' || note.status === 'Returned by reviewer'
+      ? 'Returned'
+      : note.status;
   const { error } = await supabase.from('working_notes').upsert({
     id: note.id,
     engagement_id: engagementId,
@@ -444,7 +574,7 @@ export async function upsertWorkingNote(engagementId: string, note: WorkingNote)
     title: note.title,
     control_area: note.controlArea,
     author: note.author,
-    status: note.status,
+    status: dbSafeStatus,
     has_exception: note.hasException,
     updated_at: note.updatedAt,
     testing_procedure: note.testingProcedure,
@@ -455,6 +585,7 @@ export async function upsertWorkingNote(engagementId: string, note: WorkingNote)
     modified_by: actor,
     modified_at: modifiedAt,
   });
+  await saveWorkingNoteWorkflowExtras(note);
   if (error) {
     console.error('upsertWorkingNote:', error.message);
     return error.message;
@@ -532,8 +663,8 @@ export async function insertFile(engagementId: string, file: AuditFile): Promise
 export async function insertActivityLog(engagementId: string, log: ActivityLogItem): Promise<void> {
   const actor = getCurrentAccountEmail();
   const modifiedAt = new Date().toISOString();
-  const { error } = await supabase.from('activity_logs').insert({
-    id: log.id,
+  const { error } = await supabase.from('activity_logs').upsert({
+    id: log.id || `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     engagement_id: engagementId,
     timestamp: log.timestamp,
     actor: log.actor,
@@ -551,14 +682,36 @@ export async function insertActivityLog(engagementId: string, log: ActivityLogIt
 // ─────────────────────────────────────────────────────────────────────────────
 
 export async function fetchIssues(): Promise<IssueRegisterItem[]> {
-  const { data, error } = await supabase.from('issues_register').select('*').order('ref');
+  const [{ data, error }, issueExtrasMap] = await Promise.all([
+    supabase.from('issues_register').select('*').order('ref'),
+    fetchMasterData<Record<string, IssueWorkflowExtras>>(ISSUE_WORKFLOW_EXTRAS_KEY, {}),
+  ]);
   if (error) { console.error('fetchIssues:', error.message); return []; }
-  return (data ?? []).map(rowToIssue);
+  return (data ?? []).map((row) => {
+    const base = rowToIssue(row);
+    const extras = issueExtrasMap[base.id];
+    return extras
+      ? {
+          ...base,
+          ...extras,
+          status: extras.status || base.status,
+        }
+      : base;
+  });
 }
 
 export async function upsertIssue(issue: IssueRegisterItem): Promise<string | null> {
   const actor = getCurrentAccountEmail();
   const modifiedAt = new Date().toISOString();
+  const dbSafeStatus =
+    issue.status === 'For auditee head approval' ||
+    issue.status === 'For auditor review' ||
+    issue.status === 'For engagement lead approval' ||
+    issue.status === 'For independent review'
+      ? 'For validation'
+      : issue.status === 'Returned by auditor' || issue.status === 'Rejected by engagement lead'
+      ? 'In progress'
+      : issue.status;
   const { error } = await supabase.from('issues_register').upsert({
     id: issue.id,
     ref: issue.ref,
@@ -574,7 +727,7 @@ export async function upsertIssue(issue: IssueRegisterItem): Promise<string | nu
     days_status: issue.daysStatus,
     is_overdue: issue.isOverdue,
     is_due_soon: issue.isDueSoon,
-    status: issue.status,
+    status: dbSafeStatus,
     action_plan_summary: issue.actionPlanSummary,
     evidence_note: issue.evidenceNote ?? null,
     extension_reason: issue.extensionReason ?? '',
@@ -583,6 +736,7 @@ export async function upsertIssue(issue: IssueRegisterItem): Promise<string | nu
     modified_at: modifiedAt,
     updated_at: new Date().toISOString(),
   });
+  await saveIssueWorkflowExtras(issue);
   if (error) {
     console.error('upsertIssue:', error.message);
     return error.message;

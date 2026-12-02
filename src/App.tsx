@@ -18,6 +18,8 @@ import {
 import { HeaderAndLifecycle } from './components/HeaderAndLifecycle';
 import { AnnualPlanView } from './components/AnnualPlanView';
 import { FieldworkView } from './components/FieldworkView';
+import { MyAuditsPortalView } from './components/MyAuditsPortalView';
+import { ReadmeSectionId, ReadmeView } from './components/ReadmeView';
 import { SettingsView } from './components/SettingsView';
 import {
   AuditUniverseView,
@@ -34,8 +36,10 @@ import { LoginPage, ForcePasswordChange } from './components/LoginPage';
 import { BulkImportModal, BulkImportResult } from './components/BulkImportModal';
 import {
   canAccessTab,
+  canPerformAction,
   DEFAULT_ROLE_DEFINITIONS,
   hasMatrixCapability,
+  mergeWithDefaultRoles,
   normalizeRole,
   RolePermissionMatrixRow,
 } from './utils/rbac';
@@ -82,7 +86,13 @@ import {
 } from './utils/db';
 import { SizingConfig } from './data/auditData';
 import { canTransitionEngagementStatus, EngagementStatus } from './utils/brw';
-import { formatIdentifier, nextIdentifierSequence, nextUniqueYearIdentifier } from './utils/identifiers';
+import {
+  createActivityLogId,
+  createUniqueRecordId,
+  formatIdentifier,
+  nextIdentifierSequence,
+  nextUniqueYearIdentifier,
+} from './utils/identifiers';
 import { getCurrentAccountEmail } from './utils/auditMetadata';
 import { formatDateForDisplay, toDateInputValue } from './utils/date';
 import {
@@ -97,6 +107,14 @@ import {
   getAuditFieldworkWeeks,
   getAuditRiskLevel,
 } from './utils/riskScale';
+import {
+  buildDefaultMilestones,
+  buildDefaultPreFieldworkDocs,
+  buildNextCycleEngagement,
+  hydrateEngagementWorkflow,
+  rescheduleEngagementData,
+  UniversePlanCandidate,
+} from './utils/engagementWorkflow';
 import { applyTheme, getSavedTheme, ThemeMode } from './utils/theme';
 
 // Fallback profile used when user_profiles table is empty (fresh database)
@@ -163,6 +181,7 @@ export default function App() {
   const [engagements, setEngagements] = useState<AuditEngagement[]>([]);
   const [issues, setIssues] = useState<IssueRegisterItem[]>([]);
   const [universe, setUniverse] = useState<UniverseEntity[]>([]);
+  const [preselectedPlanEntityId, setPreselectedPlanEntityId] = useState<string | null>(null);
   const [auditDivisionRiskScales, setAuditDivisionRiskScales] = useState<AuditDivisionRiskScale[]>(
     DEFAULT_AUDIT_DIVISION_RISK_SCALES
   );
@@ -172,17 +191,18 @@ export default function App() {
   const [auditorDivisionAssignments, setAuditorDivisionAssignments] = useState<AuditorDivisionAssignment[]>([]);
   const [permissionMatrix, setPermissionMatrix] = useState<RolePermissionMatrixRow[]>(DEFAULT_ROLE_PERMISSIONS_MATRIX);
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
-  const [accessMode, setAccessMode] = useState<'off' | 'simulated' | 'enforced'>(() => {
+  const [accessMode, setAccessMode] = useState<'off' | 'enforced'>(() => {
     try {
       const saved = localStorage.getItem('ams_access_control_mode');
-      if (saved === 'off' || saved === 'simulated' || saved === 'enforced') return saved;
+      if (saved === 'off' || saved === 'enforced') return saved;
+      if (saved === 'simulated') return 'enforced';
     } catch {
       // ignore
     }
     return 'enforced';
   });
   const accessActive = accessMode !== 'off';
-  const setAndPersistAccessMode = (mode: 'off' | 'simulated' | 'enforced') => {
+  const setAndPersistAccessMode = (mode: 'off' | 'enforced') => {
     setAccessMode(mode);
     try {
       localStorage.setItem('ams_access_control_mode', mode);
@@ -256,7 +276,7 @@ export default function App() {
         };
       });
 
-      // Keep configured role definitions synced strictly with roles saved in user_profiles (+ custom roles)
+      // Merge all 11 built-in system roles with active roles saved in user_profiles (+ custom roles)
       const profileRoleNames: string[] = [];
       const seenRoleLower = new Set<string>();
       mergedProfiles.forEach((p) => {
@@ -270,12 +290,9 @@ export default function App() {
         });
       });
       const customRoles = Array.isArray(roles)
-        ? roles.filter((r) => r.custom && !seenRoleLower.has(r.name.trim().toLowerCase()))
+        ? roles.filter((r) => r.custom && r.name?.trim())
         : [];
-      const syncedRoles = [
-        ...profileRoleNames.map((name) => ({ name })),
-        ...customRoles.map((r) => ({ name: r.name.trim(), custom: true })),
-      ];
+      const syncedRoles = mergeWithDefaultRoles(profileRoleNames, customRoles);
       if (syncedRoles.length > 0) {
         try {
           localStorage.setItem('ams_master_app_roles', JSON.stringify(syncedRoles));
@@ -286,7 +303,7 @@ export default function App() {
 
       void ensureSystemUsersForProfiles(mergedProfiles, emailByProfileId);
 
-      setEngagements(engs);
+      setEngagements(engs.map(hydrateEngagementWorkflow));
       setIssues(iss);
       setUniverse(uni);
       setUserProfiles(mergedProfiles);
@@ -549,7 +566,7 @@ export default function App() {
             timelineActivities: [],
             files: [],
             activityLog: [{
-              id: formatIdentifier('AL', 1).toLowerCase(),
+              id: createActivityLogId(),
               timestamp: new Date().toLocaleString('en-GB'),
               actor,
               action: `${ref} imported into the Annual Audit Plan`,
@@ -695,8 +712,15 @@ export default function App() {
   };
 
   const handleAddUniverseEntity = (entity: UniverseEntity) => {
-    setUniverse((prev) => [entity, ...prev]);
-    upsertUniverseEntity(entity);
+    const actorEmail = getCurrentAccountEmail();
+    const prepared: UniverseEntity = {
+      ...entity,
+      addedBy: entity.addedBy || actorEmail,
+      modifiedBy: entity.modifiedBy || actorEmail,
+      modifiedAt: entity.modifiedAt || new Date().toISOString(),
+    };
+    setUniverse((prev) => [prepared, ...prev]);
+    upsertUniverseEntity(prepared);
   };
 
   const handleUpdateUniverseEntity = (entity: UniverseEntity) => {
@@ -705,8 +729,325 @@ export default function App() {
   };
 
   const handleUpdateEngagement = (engagement: AuditEngagement) => {
-    setEngagements((prev) => prev.map((item) => item.id === engagement.id ? engagement : item));
-    upsertEngagement(engagement);
+    const hydrated = hydrateEngagementWorkflow(engagement);
+    setEngagements((prev) => prev.map((item) => item.id === hydrated.id ? hydrated : item));
+    upsertEngagement(hydrated);
+  };
+
+  const handleBulkReplaceEngagements = (updatedList: AuditEngagement[]) => {
+    const byId = new Map(updatedList.map((e) => [e.id, hydrateEngagementWorkflow(e)]));
+    setEngagements((prev) =>
+      prev.map((item) => {
+        const next = byId.get(item.id);
+        if (next && next !== item) {
+          upsertEngagement(next);
+          return next;
+        }
+        return item;
+      })
+    );
+  };
+
+  const handleUpdateWorkingNote = (engagementId: string, updatedNote: WorkingNote) => {
+    upsertWorkingNote(engagementId, updatedNote);
+    setEngagements((prev) =>
+      prev.map((eng) => {
+        if (eng.id !== engagementId) return eng;
+        const nextNotes = eng.workingNotes.map((w) => (w.id === updatedNote.id ? updatedNote : w));
+        const logEntry = {
+          id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
+          actor: currentUser?.name ?? '',
+          action: `${updatedNote.ref} updated (${updatedNote.status})`,
+        };
+        const nextEng = hydrateEngagementWorkflow({
+          ...eng,
+          workingNotes: nextNotes,
+          activityLog: [logEntry, ...eng.activityLog],
+        });
+        upsertEngagement(nextEng);
+        insertActivityLog(engagementId, logEntry);
+        return nextEng;
+      })
+    );
+  };
+
+  const handleRescheduleEngagement = (
+    engagementId: string,
+    newStartIso: string,
+    newEndIso: string,
+    reason: string,
+    newStatus: string
+  ) => {
+    setEngagements((prev) =>
+      prev.map((eng) => {
+        if (eng.id !== engagementId) return eng;
+        const rescheduled = hydrateEngagementWorkflow(
+          rescheduleEngagementData(eng, newStartIso, newEndIso, reason, newStatus, currentUser?.name ?? 'Internal Audit')
+        );
+        upsertEngagement(rescheduled);
+        if (rescheduled.activityLog[0]) {
+          insertActivityLog(engagementId, rescheduled.activityLog[0]);
+        }
+        return rescheduled;
+      })
+    );
+  };
+
+  const handleScheduleNextCycle = (engagementId: string, cycleMonths: number) => {
+    const source = engagements.find((e) => e.id === engagementId);
+    if (!source) return;
+    const nextEng = buildNextCycleEngagement(
+      source,
+      cycleMonths,
+      engagements,
+      currentUser?.name ?? getCurrentAccountEmail()
+    );
+    setEngagements((prev) => [nextEng, ...prev]);
+    upsertEngagement(nextEng);
+  };
+
+  const handleReleaseIssuesFromReport = (engagement: AuditEngagement, includedFindingIds: string[]) => {
+    const includedSet = new Set(includedFindingIds);
+    const created: IssueRegisterItem[] = [];
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayLabel = formatDateForDisplay(todayIso);
+
+    engagement.findings.forEach((f) => {
+      if (!includedSet.has(f.id)) return;
+      const alreadyExists = issues.some(
+        (iss) =>
+          iss.linkedFindingId === f.id ||
+          (iss.auditRef.trim().toLowerCase() === engagement.ref.trim().toLowerCase() &&
+            iss.title.trim().toLowerCase() === f.title.trim().toLowerCase())
+      );
+      if (alreadyExists) return;
+
+      const ref = formatIdentifier('IS', nextIdentifierSequence([...issues, ...created], 'IS'));
+      const targetIso = toDateInputValue(f.targetDate) || todayIso;
+      const diffDays = Math.ceil((Date.parse(`${targetIso}T00:00:00Z`) - Date.parse(`${todayIso}T00:00:00Z`)) / 86_400_000);
+      const newIssue: IssueRegisterItem = {
+        id: ref.toLowerCase(),
+        ref,
+        title: f.title,
+        auditRef: engagement.ref,
+        auditTitle: engagement.title,
+        severity: f.severity,
+        owner: f.owner || engagement.addresseeName || 'Management',
+        ownerUnit: engagement.department || 'Business Unit',
+        originalDue: f.targetDate || todayLabel,
+        currentDue: f.targetDate || todayLabel,
+        extensionCount: 0,
+        daysStatus: diffDays < 0 ? `${Math.abs(diffDays)} days overdue` : `${diffDays} days remaining`,
+        isOverdue: diffDays < 0,
+        isDueSoon: diffDays >= 0 && diffDays <= 30,
+        status: 'Open',
+        progress: 0,
+        monitor: engagement.lead,
+        approver: engagement.headReviewer,
+        escalation: engagement.independentReviewer,
+        auditeeHead: engagement.addresseeName,
+        linkedFindingId: f.id,
+        actionPlanSummary: f.recommendation,
+        updates: [
+          {
+            id: `iu-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+            at: todayLabel,
+            by: currentUser?.name ?? 'Chief Audit Executive',
+            role: 'Chief Audit Executive',
+            kind: 'decision',
+            note: `Released from approved audit report ${engagement.reportRef} (${f.ref}).`,
+            progressPct: 0,
+          },
+        ],
+        addedBy: getCurrentAccountEmail(),
+        modifiedBy: getCurrentAccountEmail(),
+        modifiedAt: new Date().toISOString(),
+      };
+      created.push(newIssue);
+      upsertIssue(newIssue);
+    });
+
+    if (created.length > 0) {
+      setIssues((prev) => [...created, ...prev]);
+    }
+  };
+
+  const handleRespondDocumentRequest = (
+    engagementId: string,
+    requestId: string,
+    payload: {
+      message?: string;
+      uploadedFile?: { name: string; size: string };
+      markSubmitted?: boolean;
+    }
+  ) => {
+    const todayStr = formatDateForDisplay(new Date().toISOString().slice(0, 10));
+    const actorName = currentUser?.name ?? 'Auditee';
+    const actorRole = currentUser?.headerSubtitle || currentUser?.roleTitle || 'Auditee';
+
+    setEngagements((prev) =>
+      prev.map((eng) => {
+        if (eng.id !== engagementId) return eng;
+        let addedFile: AuditFile | null = null;
+        if (payload.uploadedFile) {
+          addedFile = {
+            id: `af-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+            name: payload.uploadedFile.name,
+            folder: 'Working paper evidence',
+            size: payload.uploadedFile.size,
+            uploadedBy: actorName,
+            uploadedAt: todayStr,
+          };
+          insertFile(engagementId, addedFile);
+        }
+
+        const nextReqs = (eng.documentRequests ?? []).map((req) => {
+          if (req.id !== requestId) return req;
+          const nextMsgs = payload.message?.trim()
+            ? [
+                ...req.messages,
+                {
+                  id: `drm-${Date.now()}`,
+                  at: todayStr,
+                  by: actorName,
+                  role: actorRole,
+                  text: payload.message.trim(),
+                },
+              ]
+            : req.messages;
+          return {
+            ...req,
+            status: payload.markSubmitted || addedFile ? ('Submitted' as const) : req.status,
+            fileIds: addedFile ? [...req.fileIds, addedFile.id] : req.fileIds,
+            messages: nextMsgs,
+          };
+        });
+
+        const logEntry = {
+          id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: todayStr,
+          actor: actorName,
+          action: addedFile ? `Auditee uploaded PBC evidence (${addedFile.name})` : 'Auditee posted PBC response',
+        };
+        const nextEng = hydrateEngagementWorkflow({
+          ...eng,
+          documentRequests: nextReqs,
+          files: addedFile ? [addedFile, ...eng.files] : eng.files,
+          activityLog: [logEntry, ...eng.activityLog],
+        });
+        upsertEngagement(nextEng);
+        insertActivityLog(engagementId, logEntry);
+        return nextEng;
+      })
+    );
+  };
+
+  const handleReplySharedNote = (engagementId: string, noteId: string, message: string) => {
+    const clean = message.trim();
+    if (!clean) return;
+    const todayStr = formatDateForDisplay(new Date().toISOString().slice(0, 10));
+    const actorName = currentUser?.name ?? 'Auditee';
+    const actorRole = currentUser?.headerSubtitle || currentUser?.roleTitle || 'Auditee';
+    setEngagements((prev) =>
+      prev.map((eng) => {
+        if (eng.id !== engagementId) return eng;
+        const nextNotes = eng.workingNotes.map((wn) => {
+          if (wn.id !== noteId) return wn;
+          const updatedWn: WorkingNote = {
+            ...wn,
+            comments: [
+              ...(wn.comments ?? []),
+              {
+                id: `wnc-${Date.now()}`,
+                at: todayStr,
+                by: actorName,
+                role: actorRole,
+                text: clean,
+                visibility: 'Shared with auditee',
+              },
+            ],
+          };
+          upsertWorkingNote(engagementId, updatedWn);
+          return updatedWn;
+        });
+        const nextEng = hydrateEngagementWorkflow({ ...eng, workingNotes: nextNotes });
+        upsertEngagement(nextEng);
+        return nextEng;
+      })
+    );
+  };
+
+  const handleDraftSelectedFromUniverse = (candidates: UniversePlanCandidate[], targetYear: number) => {
+    const created: AuditEngagement[] = [];
+    const actorEmail = getCurrentAccountEmail();
+
+    candidates.forEach((cand) => {
+      const ref = nextUniqueYearIdentifier([...engagements, ...created], 'AE', targetYear);
+      const scale = auditDivisionRiskScales.find((s) => s.id === cand.entity.auditDivisionId);
+      const riskLevel = getAuditRiskLevel(cand.entity.riskScore, cand.entity.auditDivisionId, auditDivisionRiskScales);
+      const weeks = getAuditFieldworkWeeks(riskLevel, cand.entity.auditDivisionId, auditDivisionRiskScales);
+      const baseEng: AuditEngagement = {
+        id: ref.toLowerCase(),
+        ref,
+        year: targetYear,
+        title: `${cand.entity.name} Audit`,
+        category: cand.entity.category || 'Operational audit',
+        department: cand.entity.division || scale?.name || 'Operations',
+        auditDivisionId: cand.entity.auditDivisionId,
+        entityName: cand.entity.name,
+        likelihood: cand.entity.likelihood,
+        impact: cand.entity.impact,
+        riskScore: cand.entity.riskScore,
+        riskLevel,
+        lead: cand.entity.defaultLead || 'Unassigned',
+        headReviewer: 'M. Santos',
+        independentReviewer: riskLevel === 'High' ? 'A. Villanueva' : 'Not needed',
+        startDate: formatDateForDisplay(cand.suggestedStartIso),
+        endDate: formatDateForDisplay(cand.suggestedEndIso),
+        objectives: `Assess design and operating effectiveness of controls for ${cand.entity.name}.`,
+        scope: `End-to-end review of ${cand.entity.name} processes, governance, and compliance controls.`,
+        criteria: cand.entity.riskNotes || 'Internal Bank Policies & BSP Regulatory Standards',
+        durationDays: weeks * 5,
+        budgetedHours: cand.suggestedHours,
+        status: 'Planned',
+        readyRatio: '0/9 ready',
+        lifecycleStage: 1,
+        fieldworkPct: 0,
+        fieldworkDayCurrent: 0,
+        fieldworkDayTotal: weeks * 5,
+        reportStatus: 'Draft',
+        reportRef: ref.replace(/^AE-/i, 'IA-') + '-RPT',
+        executiveSummary: '',
+        workingNotes: [],
+        findings: [],
+        timelineActivities: [],
+        files: [],
+        activityLog: [
+          {
+            id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            timestamp: formatDateForDisplay(new Date().toISOString().slice(0, 10)),
+            actor: currentUser?.name ?? actorEmail,
+            action: `${ref} drafted from Audit Universe (${cand.reasonTag})`,
+          },
+        ],
+        addedBy: actorEmail,
+        modifiedBy: actorEmail,
+        modifiedAt: new Date().toISOString(),
+      };
+      const hydrated = hydrateEngagementWorkflow({
+        ...baseEng,
+        workflowMilestones: buildDefaultMilestones(baseEng),
+        preFieldworkDocs: buildDefaultPreFieldworkDocs(baseEng),
+      });
+      created.push(hydrated);
+      upsertEngagement(hydrated);
+    });
+
+    if (created.length > 0) {
+      setEngagements((prev) => [...created, ...prev]);
+    }
+    setPreselectedPlanEntityId(null);
   };
 
   const handleDeleteUniverseEntity = (id: string) => {
@@ -743,12 +1084,126 @@ export default function App() {
 
   // Navigation & Lifecycle Progress State
   const [activeTab, setActiveTab] = useState<MainTabId>('overview');
+  const [readmeInitialSection, setReadmeInitialSection] = useState<ReadmeSectionId>('overview');
   const [activeLifecycleStage, setActiveLifecycleStage] = useState<LifecycleStageId>(1);
   const [selectedEngagementId, setSelectedEngagementId] = useState<string | null>(null);
   const [activeSubTab, setActiveSubTab] = useState<EngagementSubTabId>('dashboard');
 
-  const selectedEngagement =
-    engagements.find((e) => e.id === selectedEngagementId) || null;
+  const accessRole = currentUser?.headerSubtitle || currentUser?.roleTitle || '';
+  const normalizedAccessRole = normalizeRole(accessRole);
+  const isAdminViewer = Boolean(
+    authSession &&
+      (isSystemAdminRole(authSession.role) ||
+        isSystemAdminRole(accessRole, currentUser?.isPrivileged))
+  );
+  const currentUserEmailLower = (currentUser?.email || authSession?.email || '').trim().toLowerCase();
+  const currentUserNameLower = (currentUser?.name || authSession?.fullName || '').trim().toLowerCase();
+  const currentUserUsernameLower = (authSession?.username || '').trim().toLowerCase();
+  const emailLocalPart = currentUserEmailLower.includes('@')
+    ? currentUserEmailLower.split('@')[0].trim()
+    : '';
+  const userIdentityTokens = new Set(
+    [
+      currentUserEmailLower,
+      (authSession?.email || '').trim().toLowerCase(),
+      currentUserUsernameLower,
+      emailLocalPart,
+      currentUserNameLower,
+      (authSession?.fullName || '').trim().toLowerCase(),
+    ].filter((token) => token.length >= 2)
+  );
+  const matchesCurrentUser = (rawValue?: string | null): boolean => {
+    if (!rawValue) return false;
+    const normalizedRaw = rawValue.trim().toLowerCase();
+    if (!normalizedRaw) return false;
+    return normalizedRaw
+      .split(/[,;]+/)
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .some((part) => {
+        if (userIdentityTokens.has(part)) return true;
+        const stripped = part.replace(/\s*\([^)]*\)\s*/g, '').replace(/\s*[–—-]\s.*$/, '').trim();
+        if (stripped && userIdentityTokens.has(stripped)) return true;
+        if (currentUserEmailLower && part.includes(currentUserEmailLower)) return true;
+        return false;
+      });
+  };
+
+  const divisionAssignment = auditorDivisionAssignments.find(
+    (item) =>
+      (currentUserEmailLower && item.auditorEmail.trim().toLowerCase() === currentUserEmailLower) ||
+      (currentUserNameLower && item.auditorName.trim().toLowerCase() === currentUserNameLower)
+  );
+  const activeDivisionScopeIds =
+    accessActive &&
+    !isAdminViewer &&
+    divisionAssignment?.limitAccessToDivisions &&
+    divisionAssignment.divisionIds.length > 0
+      ? divisionAssignment.divisionIds
+      : null;
+
+  const allowedDivisionNames = new Set(
+    (activeDivisionScopeIds ?? [])
+      .map((id) => auditDivisionRiskScales.find((s) => s.id === id)?.name.trim().toLowerCase())
+      .filter((n): n is string => Boolean(n))
+  );
+
+  const scopedEngagements = isAdminViewer
+    ? engagements
+    : engagements.filter((e) => {
+        const createdOrAssigned =
+          matchesCurrentUser(e.addedBy) ||
+          matchesCurrentUser(e.lead) ||
+          matchesCurrentUser(e.headReviewer) ||
+          matchesCurrentUser(e.independentReviewer) ||
+          matchesCurrentUser(e.addresseeName) ||
+          matchesCurrentUser(e.copyFurnished) ||
+          (e.teamMembers ?? []).some((m) => matchesCurrentUser(m.name)) ||
+          (e.auditeeContacts ?? []).some((c) => matchesCurrentUser(c)) ||
+          e.workingNotes.some((wn) => matchesCurrentUser(wn.addedBy) || matchesCurrentUser(wn.author)) ||
+          e.findings.some((f) => matchesCurrentUser(f.addedBy) || matchesCurrentUser(f.owner));
+        if (!createdOrAssigned) return false;
+        if (!activeDivisionScopeIds) return true;
+        return (
+          (e.auditDivisionId && activeDivisionScopeIds.includes(e.auditDivisionId)) ||
+          allowedDivisionNames.has((e.department || '').trim().toLowerCase()) ||
+          allowedDivisionNames.has((e.category || '').trim().toLowerCase())
+        );
+      });
+
+  const scopedEngagementRefs = new Set(scopedEngagements.map((e) => e.ref.trim().toLowerCase()));
+  const scopedEngagementEntities = new Set(scopedEngagements.map((e) => e.entityName.trim().toLowerCase()));
+
+  const scopedUniverse = isAdminViewer
+    ? universe
+    : universe.filter((u) => {
+        const createdOrAssigned =
+          matchesCurrentUser(u.addedBy) ||
+          matchesCurrentUser(u.defaultLead) ||
+          scopedEngagementEntities.has(u.name.trim().toLowerCase());
+        if (!createdOrAssigned) return false;
+        if (!activeDivisionScopeIds) return true;
+        return (
+          (u.auditDivisionId && activeDivisionScopeIds.includes(u.auditDivisionId)) ||
+          allowedDivisionNames.has((u.division || '').trim().toLowerCase())
+        );
+      });
+
+  const scopedIssues = isAdminViewer
+    ? issues
+    : issues.filter(
+        (iss) =>
+          matchesCurrentUser(iss.addedBy) ||
+          matchesCurrentUser(iss.owner) ||
+          matchesCurrentUser(iss.monitor) ||
+          matchesCurrentUser(iss.approver) ||
+          matchesCurrentUser(iss.escalation) ||
+          matchesCurrentUser(iss.auditeeHead) ||
+          scopedEngagementRefs.has((iss.auditRef || '').trim().toLowerCase())
+      );
+
+  const scopedSelectedEngagement =
+    scopedEngagements.find((e) => e.id === selectedEngagementId) || null;
 
   // Synchronize Main Tab selection with Audit Lifecycle Breadcrumb progress
   const handleSelectTab = (tab: MainTabId) => {
@@ -758,11 +1213,15 @@ export default function App() {
       case 'universe':
       case 'annual-plan':
       case 'timeline':
+      case 'readme':
         setActiveLifecycleStage(1);
         break;
+      case 'my-audits':
+        setActiveLifecycleStage(4);
+        break;
       case 'fieldwork':
-        if (selectedEngagement) {
-          setActiveLifecycleStage(selectedEngagement.lifecycleStage);
+        if (scopedSelectedEngagement) {
+          setActiveLifecycleStage(scopedSelectedEngagement.lifecycleStage);
         } else {
           setActiveLifecycleStage(2);
         }
@@ -788,22 +1247,22 @@ export default function App() {
         break;
       case 2:
         setActiveTab('fieldwork');
-        if (!selectedEngagementId) {
-          setSelectedEngagementId('aud-2026-006');
+        if (!scopedSelectedEngagement && scopedEngagements[0]) {
+          setSelectedEngagementId(scopedEngagements[0].id);
         }
         setActiveSubTab('dashboard');
         break;
       case 3:
         setActiveTab('fieldwork');
-        if (!selectedEngagementId) {
-          setSelectedEngagementId('aud-2026-006');
+        if (!scopedSelectedEngagement && scopedEngagements[0]) {
+          setSelectedEngagementId(scopedEngagements[0].id);
         }
         setActiveSubTab('findings');
         break;
       case 4:
         setActiveTab('fieldwork');
-        if (!selectedEngagementId) {
-          setSelectedEngagementId('aud-2026-006');
+        if (!scopedSelectedEngagement && scopedEngagements[0]) {
+          setSelectedEngagementId(scopedEngagements[0].id);
         }
         setActiveSubTab('auditee');
         break;
@@ -827,8 +1286,8 @@ export default function App() {
       setActiveLifecycleStage(3);
     } else if (subTab === 'auditee') {
       setActiveLifecycleStage(4);
-    } else if (subTab === 'dashboard' && selectedEngagement) {
-      setActiveLifecycleStage(selectedEngagement.lifecycleStage);
+    } else if (subTab === 'dashboard' && scopedSelectedEngagement) {
+      setActiveLifecycleStage(scopedSelectedEngagement.lifecycleStage);
     }
   };
 
@@ -859,7 +1318,7 @@ export default function App() {
             ? 'Closed'
             : 'Reporting';
         const logEntry = {
-          id: formatIdentifier('AL', eng.activityLog.length + 1).toLowerCase(),
+          id: createActivityLogId(),
           timestamp: '4 Oct 2026, 14:10',
           actor: currentUser?.name ?? '',
           action: `Engagement lifecycle advanced to Stage 0${nextStage}`,
@@ -902,7 +1361,7 @@ export default function App() {
         if (updatedNote) upsertWorkingNote(engagementId, updatedNote);
 
         const logEntry = {
-          id: formatIdentifier('AL', eng.activityLog.length + 1).toLowerCase(),
+          id: createActivityLogId(),
           timestamp: '4 Oct 2026, 14:15',
           actor: currentUser?.name ?? '',
           action: `${noteObj?.ref || 'Working note'} marked as ${newStatus}`,
@@ -935,7 +1394,7 @@ export default function App() {
         if (updatedActivity) upsertTimelineActivity(engagementId, updatedActivity);
 
         const logEntry = {
-          id: formatIdentifier('AL', eng.activityLog.length + 1).toLowerCase(),
+          id: createActivityLogId(),
           timestamp: '4 Oct 2026, 14:18',
           actor: currentUser?.name ?? '',
           action: `Timeline activity completed: ${actObj?.name || ''}`,
@@ -963,10 +1422,10 @@ export default function App() {
     setEngagements((prev) =>
       prev.map((eng) => {
         if (eng.id !== engagementId) return eng;
-        const nextNum = eng.workingNotes.length + 1;
+        const nextNum = nextIdentifierSequence(eng.workingNotes, 'WP');
         const ref = formatIdentifier('WP', nextNum);
         const newNote: WorkingNote = {
-          id: ref.toLowerCase(),
+          id: createUniqueRecordId('wp'),
           ref,
           title,
           controlArea,
@@ -977,11 +1436,12 @@ export default function App() {
           testingProcedure: procedure,
           observations,
           conclusion,
+          addedBy: getCurrentAccountEmail(),
         };
         upsertWorkingNote(engagementId, newNote);
 
         const logEntry = {
-          id: formatIdentifier('AL', eng.activityLog.length + 1).toLowerCase(),
+          id: createActivityLogId(),
           timestamp: '4 Oct 2026, 14:20',
           actor: currentUser?.name ?? '',
           action: `${ref} (${title}) created and submitted for review`,
@@ -1010,7 +1470,7 @@ export default function App() {
         if (updatedFinding) upsertFinding(engagementId, updatedFinding);
 
         const logEntry = {
-          id: formatIdentifier('AL', eng.activityLog.length + 1).toLowerCase(),
+          id: createActivityLogId(),
           timestamp: '4 Oct 2026, 14:25',
           actor: currentUser?.name ?? '',
           action: `Finding ${fnd?.ref || ''} evidence validated & closed`,
@@ -1029,20 +1489,24 @@ export default function App() {
   };
 
   const handleAddFinding = (engagementId: string, finding: AuditFinding) => {
+    const stampedFinding: AuditFinding = {
+      ...finding,
+      addedBy: finding.addedBy || getCurrentAccountEmail(),
+    };
     setEngagements((prev) =>
       prev.map((eng) => {
         if (eng.id !== engagementId) return eng;
-        upsertFinding(engagementId, finding);
+        upsertFinding(engagementId, stampedFinding);
         const logEntry = {
-          id: formatIdentifier('AL', eng.activityLog.length + 1).toLowerCase(),
+          id: createActivityLogId(),
           timestamp: '4 Oct 2026, 14:28',
           actor: currentUser?.name ?? '',
-          action: `Finding ${finding.ref} (${finding.title}) drafted`,
-          detail: `Severity: ${finding.severity} · Linked to ${finding.linkedNoteRef}`,
+          action: `Finding ${stampedFinding.ref} (${stampedFinding.title}) drafted`,
+          detail: `Severity: ${stampedFinding.severity} · Linked to ${stampedFinding.linkedNoteRef}`,
         };
         const updated: AuditEngagement = {
           ...eng,
-          findings: [...eng.findings, finding],
+          findings: [...eng.findings, stampedFinding],
           activityLog: [logEntry, ...eng.activityLog],
         };
         upsertEngagement(updated);
@@ -1077,7 +1541,7 @@ export default function App() {
         if (updatedFinding) upsertFinding(engagementId, updatedFinding);
 
         const logEntry = {
-          id: formatIdentifier('AL', eng.activityLog.length + 1).toLowerCase(),
+          id: createActivityLogId(),
           timestamp: '4 Oct 2026, 14:30',
           actor: currentUser?.name ?? '',
           action: `${target?.ref || 'Finding'} action plan updated (${newStatus})`,
@@ -1101,7 +1565,7 @@ export default function App() {
         if (eng.id !== engagementId) return eng;
         insertFile(engagementId, file);
         const logEntry = {
-          id: formatIdentifier('AL', eng.activityLog.length + 1).toLowerCase(),
+          id: createActivityLogId(),
           timestamp: file.uploadedAt,
           actor: currentUser?.name ?? '',
           action: 'File uploaded',
@@ -1129,7 +1593,7 @@ export default function App() {
       prev.map((eng) => {
         if (eng.id !== engagementId) return eng;
         const logEntry = {
-          id: formatIdentifier('AL', eng.activityLog.length + 1).toLowerCase(),
+          id: createActivityLogId(),
           timestamp: new Date().toLocaleString('en-GB'),
           actor: currentUser?.name ?? '',
           action: reportRating !== undefined && reportRating !== eng.reportRating && newStatus === eng.reportStatus
@@ -1162,7 +1626,7 @@ export default function App() {
           return eng;
         }
         const logEntry = {
-          id: formatIdentifier('AL', eng.activityLog.length + 1).toLowerCase(),
+          id: createActivityLogId(),
           timestamp: new Date().toLocaleString('en-GB'),
           actor: currentUser?.name ?? '',
           action: `${eng.ref} audit status changed to ${status}`,
@@ -1181,12 +1645,53 @@ export default function App() {
     );
   };
 
-  const handleAutoAssignLeads = () => {
-    const leads = ['A. Villanueva', 'P. Mendoza', 'J. Reyes', 'K. Lim', 'B. Tolentino'];
+  const handleAutoAssignLeads = async () => {
+    const masterAuditors = await fetchMasterData<Array<{ name: string; skills?: string; isActive?: boolean }>>('auditors', []);
+    const auditorMap = new Map<string, { name: string; skills: string }>();
+
+    if (Array.isArray(masterAuditors)) {
+      masterAuditors
+        .filter((a) => a && a.name && a.isActive !== false)
+        .forEach((a) => {
+          auditorMap.set(a.name.trim().toLowerCase(), {
+            name: a.name.trim(),
+            skills: (a.skills || '').toLowerCase(),
+          });
+        });
+    }
+
+    userProfiles
+      .filter(
+        (u) =>
+          u.accountStatus !== 'Inactive' &&
+          u.accountStatus !== 'Deactivated' &&
+          !(u.headerSubtitle || u.roleTitle || '').toLowerCase().includes('auditee')
+      )
+      .forEach((u) => {
+        const key = u.name.trim().toLowerCase();
+        if (!auditorMap.has(key)) {
+          auditorMap.set(key, { name: u.name.trim(), skills: '' });
+        }
+      });
+
+    const pool = Array.from(auditorMap.values());
+    if (pool.length === 0) return;
+
     setEngagements((prev) =>
       prev.map((eng, idx) => {
         if (eng.status !== 'Planned') return eng;
-        const updated = { ...eng, lead: leads[idx % leads.length] };
+        const catKeyword = (eng.category || eng.department || '').toLowerCase();
+        const specialized = catKeyword
+          ? pool.filter((a) => a.skills.includes(catKeyword) || catKeyword.split(' ').some((w) => w.length > 3 && a.skills.includes(w)))
+          : [];
+        const candidates = specialized.length > 0 ? specialized : pool;
+        const chosenLead = candidates[idx % candidates.length].name;
+        const updated = {
+          ...eng,
+          lead: chosenLead,
+          modifiedBy: getCurrentAccountEmail(),
+          modifiedAt: new Date().toISOString(),
+        };
         upsertEngagement(updated);
         return updated;
       })
@@ -1235,6 +1740,9 @@ export default function App() {
       timelineActivities: [],
       files: [],
       activityLog: [],
+      addedBy: getCurrentAccountEmail(),
+      modifiedBy: getCurrentAccountEmail(),
+      modifiedAt: new Date().toISOString(),
     };
     upsertEngagement(drafted);
     setEngagements((prev) => [...prev, drafted]);
@@ -1368,57 +1876,6 @@ export default function App() {
     );
   }
 
-  const accessRole = currentUser?.headerSubtitle || currentUser?.roleTitle || '';
-  const normalizedAccessRole = normalizeRole(accessRole);
-  const isExecOrAdminRole =
-    normalizedAccessRole === 'System administrator' ||
-    normalizedAccessRole === 'Chief Audit Executive';
-  const currentUserEmailLower = (currentUser?.email || authSession.email || '').trim().toLowerCase();
-  const currentUserNameLower = (currentUser?.name || authSession.fullName || '').trim().toLowerCase();
-  const divisionAssignment = auditorDivisionAssignments.find(
-    (item) =>
-      (currentUserEmailLower && item.auditorEmail.trim().toLowerCase() === currentUserEmailLower) ||
-      (currentUserNameLower && item.auditorName.trim().toLowerCase() === currentUserNameLower)
-  );
-  const activeDivisionScopeIds =
-    accessActive &&
-    !isExecOrAdminRole &&
-    divisionAssignment?.limitAccessToDivisions &&
-    divisionAssignment.divisionIds.length > 0
-      ? divisionAssignment.divisionIds
-      : null;
-
-  const allowedDivisionNames = new Set(
-    (activeDivisionScopeIds ?? [])
-      .map((id) => auditDivisionRiskScales.find((s) => s.id === id)?.name.trim().toLowerCase())
-      .filter((n): n is string => Boolean(n))
-  );
-
-  const scopedUniverse = activeDivisionScopeIds
-    ? universe.filter(
-        (u) =>
-          (u.auditDivisionId && activeDivisionScopeIds.includes(u.auditDivisionId)) ||
-          allowedDivisionNames.has((u.division || '').trim().toLowerCase())
-      )
-    : universe;
-
-  const scopedEngagements = activeDivisionScopeIds
-    ? engagements.filter(
-        (e) =>
-          (e.auditDivisionId && activeDivisionScopeIds.includes(e.auditDivisionId)) ||
-          allowedDivisionNames.has((e.department || '').trim().toLowerCase()) ||
-          allowedDivisionNames.has((e.category || '').trim().toLowerCase())
-      )
-    : engagements;
-
-  const scopedEngagementRefs = new Set(scopedEngagements.map((e) => e.ref.toLowerCase()));
-  const scopedIssues = activeDivisionScopeIds
-    ? issues.filter((iss) => scopedEngagementRefs.has((iss.auditRef || '').toLowerCase()))
-    : issues;
-
-  const scopedSelectedEngagement =
-    scopedEngagements.find((e) => e.id === selectedEngagementId) || null;
-
   const computeUniverseDueStatus = (nextDue?: string): 'Overdue' | 'Due soon' | 'On track' => {
     if (!nextDue) return 'On track';
     if (nextDue.toLowerCase().includes('overdue')) return 'Overdue';
@@ -1465,9 +1922,17 @@ export default function App() {
       title: 'Fieldwork workspace',
       subtitle: 'Review your action queue, prepare working notes and findings, manage PBC requests, and issue reports.',
     },
+    'my-audits': {
+      title: 'My audits',
+      subtitle: 'Auditee collaboration portal to upload PBC document evidence, reply to shared working notes, and track requests.',
+    },
     issues: {
       title: 'Issues & remediation',
       subtitle: 'Monitor management action plans, due-date extensions, evidence uploads, and issue closure.',
+    },
+    readme: {
+      title: 'Readme & user guide',
+      subtitle: 'Step-by-step system guide, Audit Universe vs. Annual Plan concepts, Annual Plan workflow, and role job cards.',
     },
     'master-data': {
       title: 'Master data',
@@ -1494,10 +1959,10 @@ export default function App() {
       {showBulkImport && bulkImportTargets.length > 0 && (
         <BulkImportModal
           targets={bulkImportTargets}
-          universe={universe}
-          engagements={engagements}
+          universe={scopedUniverse}
+          engagements={scopedEngagements}
           userProfiles={userProfiles}
-          issues={issues}
+          issues={scopedIssues}
           riskScales={auditDivisionRiskScales}
           currentUser={currentUser ?? FALLBACK_USER}
           onImport={handleBulkImport}
@@ -1511,26 +1976,18 @@ export default function App() {
         activeLifecycleStage={activeLifecycleStage}
         activeSubTab={activeSubTab}
         maxCompletedStage={
-          selectedEngagement
-            ? Math.max(selectedEngagement.lifecycleStage - 1, activeLifecycleStage - 1)
+          scopedSelectedEngagement
+            ? Math.max(scopedSelectedEngagement.lifecycleStage - 1, activeLifecycleStage - 1)
             : activeLifecycleStage - 1
         }
         onSelectLifecycleStage={handleSelectLifecycleStage}
         currentUser={currentUser ?? FALLBACK_USER}
-        onChangeUser={setCurrentUser}
-        userProfiles={roleSimulationProfiles}
         permissionMatrix={permissionMatrix}
-        canSimulateAccess={isSystemAdminRole(authSession.role) && accessMode !== 'enforced'}
         accessActive={accessActive}
         accessMode={accessMode}
         onChangeAccessMode={(mode) => {
           if (!isSystemAdminRole(authSession.role)) return;
           setAndPersistAccessMode(mode);
-        }}
-        onToggleAccess={() => {
-          if (isSystemAdminRole(authSession.role)) {
-            setAndPersistAccessMode(accessMode === 'enforced' ? 'simulated' : 'enforced');
-          }
         }}
         selectedEngagement={activeTab === 'fieldwork' ? scopedSelectedEngagement : null}
         onAdvanceEngagementStage={handleAdvanceEngagementStage}
@@ -1598,7 +2055,9 @@ export default function App() {
               'annual-plan': 'Annual Audit Plan',
               timeline: 'Timeline & Milestones',
               fieldwork: 'Fieldwork',
+              'my-audits': 'My Audits',
               issues: 'Issues & Remediation',
+              readme: 'Readme & User Guide',
               'master-data': 'Master Data Configuration',
               settings: 'System Settings',
               setup: 'Setup Checklist',
@@ -1613,12 +2072,6 @@ export default function App() {
                 reason={accessCheck.reason}
                 requiredRole={accessCheck.requiredRole}
                 onGoToOverview={() => handleSelectTab('overview')}
-                onSwitchRole={isSystemAdminRole(authSession.role) ? () => {
-                  const profiles = roleSimulationProfiles;
-                  const currentIdx = profiles.findIndex((u) => u.id === currentUser?.id);
-                  const nextUser = profiles[(currentIdx + 1) % profiles.length];
-                  if (nextUser) setCurrentUser(nextUser);
-                } : undefined}
                 onBypassSimulation={isSystemAdminRole(authSession.role) ? () => setAndPersistAccessMode('off') : undefined}
               />
             );
@@ -1640,6 +2093,7 @@ export default function App() {
               {activeTab === 'universe' && (
                 <AuditUniverseView
                   universe={scopedUniverse}
+                  engagements={scopedEngagements}
                   universeRecords={scopedUniverse.map((u) => ({
                     id: u.id,
                     code: u.code,
@@ -1669,6 +2123,10 @@ export default function App() {
                   onAddUniverseEntity={handleAddUniverseEntity}
                   onUpdateUniverseEntity={handleUpdateUniverseEntity}
                   onDeleteUniverseEntity={handleDeleteUniverseEntity}
+                  onPlanAuditFromUniverse={(entityId) => {
+                    setPreselectedPlanEntityId(entityId);
+                    handleSelectTab('annual-plan');
+                  }}
                 />
               )}
 
@@ -1679,6 +2137,21 @@ export default function App() {
                   universe={scopedUniverse}
                   userProfiles={userProfiles}
                   auditDivisionRiskScales={auditDivisionRiskScales}
+                  canEditPlan={
+                    isAdminViewer ||
+                    canPerformAction(
+                      currentUser ?? FALLBACK_USER,
+                      'edit_annual_plan',
+                      accessActive,
+                      permissionMatrix
+                    ).allowed
+                  }
+                  canApprovePlan={
+                    isAdminViewer ||
+                    normalizedAccessRole === 'Chief Audit Executive' ||
+                    normalizedAccessRole === 'Audit Committee Member' ||
+                    !accessActive
+                  }
                   onSelectEngagement={handleSelectEngagement}
                   onAddEngagement={(newEng) => {
                     const hasCollision = engagements.some(
@@ -1691,6 +2164,7 @@ export default function App() {
                       ...newEng,
                       ref: safeRef,
                       reportRef: safeRef.replace(/^AE-/i, 'IA-') + '-RPT',
+                      addedBy: newEng.addedBy || getCurrentAccountEmail(),
                     };
                     setEngagements((prev) => [prepared, ...prev]);
                     void upsertEngagement(prepared).then(() => {
@@ -1709,6 +2183,14 @@ export default function App() {
                   onUpdateEngagementStatus={handleUpdateEngagementStatus}
                   onAutoAssignLeads={handleAutoAssignLeads}
                   onDraftFromUniverse={handleDraftFromUniverse}
+                  onDraftSelectedFromUniverse={handleDraftSelectedFromUniverse}
+                  onBulkReplaceEngagements={handleBulkReplaceEngagements}
+                  preselectedEntityId={preselectedPlanEntityId}
+                  onClearPreselectedEntity={() => setPreselectedPlanEntityId(null)}
+                  onOpenReadme={() => {
+                    setReadmeInitialSection('annual-plan');
+                    handleSelectTab('readme');
+                  }}
                 />
               )}
 
@@ -1716,6 +2198,16 @@ export default function App() {
                 <TimelineView
                   engagements={scopedEngagements}
                   onOpenEngagement={handleSelectEngagement}
+                />
+              )}
+
+              {activeTab === 'readme' && (
+                <ReadmeView
+                  key={readmeInitialSection}
+                  currentUser={currentUser ?? FALLBACK_USER}
+                  initialSection={readmeInitialSection}
+                  onSelectTab={handleSelectTab}
+                  onSelectLifecycleStage={handleSelectLifecycleStage}
                 />
               )}
 
@@ -1727,8 +2219,6 @@ export default function App() {
                   activeSubTab={activeSubTab}
                   onSelectSubTab={handleSelectSubTab}
                   currentUser={currentUser ?? FALLBACK_USER}
-                  onChangeUser={setCurrentUser}
-                  canSimulateRole={isSystemAdminRole(authSession.role) && accessMode !== 'enforced'}
                   userProfiles={roleSimulationProfiles}
                   accessActive={accessActive}
                   onApproveWorkingNote={handleApproveWorkingNote}
@@ -1739,6 +2229,25 @@ export default function App() {
                   onUploadFile={handleUploadFile}
                   onUpdateReport={handleUpdateReport}
                   onAdvanceEngagementStage={handleAdvanceEngagementStage}
+                  onUpdateEngagement={handleUpdateEngagement}
+                  onUpdateWorkingNote={handleUpdateWorkingNote}
+                  onRescheduleEngagement={handleRescheduleEngagement}
+                  onScheduleNextCycle={handleScheduleNextCycle}
+                  onReleaseIssuesFromReport={handleReleaseIssuesFromReport}
+                />
+              )}
+
+              {activeTab === 'my-audits' && (
+                <MyAuditsPortalView
+                  engagements={scopedEngagements}
+                  currentUser={currentUser ?? FALLBACK_USER}
+                  onRespondDocumentRequest={handleRespondDocumentRequest}
+                  onReplySharedNote={handleReplySharedNote}
+                  onOpenInFieldwork={
+                    isAdminViewer || !normalizedAccessRole.toLowerCase().includes('auditee')
+                      ? handleSelectEngagement
+                      : undefined
+                  }
                 />
               )}
 
@@ -1749,6 +2258,7 @@ export default function App() {
                   onUpdateIssue={handleUpdateIssue}
                   activeLifecycleStage={activeLifecycleStage}
                   onValidateAndCloseFinding={handleValidateAndCloseFinding}
+                  currentUser={currentUser ?? FALLBACK_USER}
                 />
               )}
 
@@ -1776,13 +2286,12 @@ export default function App() {
                 <MasterDataSetupAccessView
                   tab={activeTab}
                   currentUser={currentUser ?? FALLBACK_USER}
-                  onChangeUser={setCurrentUser}
                   userProfiles={userProfiles}
                   canSimulateAccess={isSystemAdminRole(authSession.role)}
                   accessActive={accessActive}
                   onToggleAccess={() => {
                     if (isSystemAdminRole(authSession.role)) {
-                      setAndPersistAccessMode(accessMode === 'enforced' ? 'simulated' : 'enforced');
+                      setAndPersistAccessMode(accessMode === 'enforced' ? 'off' : 'enforced');
                     }
                   }}
                   onSelectTab={handleSelectTab}
@@ -1791,9 +2300,9 @@ export default function App() {
                   onDeleteUserProfile={handleDeleteUserProfile}
                   onResetSystemForUAT={handleResetSystemForUAT}
                   onRolePermissionMatrixChange={setPermissionMatrix}
-                  universe={universe}
-                  engagements={engagements}
-                  issues={issues}
+                  universe={scopedUniverse}
+                  engagements={scopedEngagements}
+                  issues={scopedIssues}
                   auditDivisionRiskScales={auditDivisionRiskScales}
                   onUpdateUniverseEntity={handleUpdateUniverseEntity}
                   onEntityTypesChange={setMasterEntityTypes}

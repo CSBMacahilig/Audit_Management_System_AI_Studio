@@ -5,10 +5,19 @@ import {
   AuditEngagement,
   AuditFile,
   AuditFinding,
+  EngagementDocumentRequest,
+  EngagementMilestone,
   EngagementSubTabId,
+  EngagementTeamMember,
+  EngagementTeamRole,
+  LIFECYCLE_STAGES,
   LifecycleStageId,
+  PreFieldworkDocKey,
+  PreFieldworkDocStatus,
   UserProfile,
   WorkingNote,
+  WorkingNoteComment,
+  WorkingNoteVersion,
 } from '../data/auditData';
 import {
   checkWorkingNoteReviewPermission,
@@ -16,10 +25,35 @@ import {
   sanitizeText,
   validateFileUpload,
 } from '../utils/security';
-import { fetchActiveMasterData } from '../utils/db';
+import { fetchActiveMasterData, fetchMasterData } from '../utils/db';
 import { formatDateForDisplay, toDateInputValue } from '../utils/date';
-import { formatIdentifier, normalizeLegacyIdentifier } from '../utils/identifiers';
+import {
+  createUniqueRecordId,
+  formatIdentifier,
+  nextIdentifierSequence,
+  normalizeLegacyIdentifier,
+} from '../utils/identifiers';
 import { getCurrentAccountEmail } from '../utils/auditMetadata';
+import {
+  buildDefaultDocumentRequests,
+  canStartFieldwork,
+  computeReadinessChecks,
+  DOC_TYPE_DEFS,
+  ensureIsoEngagementDates,
+  hydrateEngagementWorkflow,
+  isEngagementOngoingInFieldwork,
+  PRE_DOC_STATUSES,
+  rescheduleEngagementData,
+} from '../utils/engagementWorkflow';
+
+interface AuditeeDirectoryLookup {
+  id?: string;
+  unit: string;
+  head: string;
+  title: string;
+  email: string;
+  isActive?: boolean;
+}
 
 const DEFAULT_FINDING_SEVERITIES = ['Critical', 'High', 'Medium', 'Low'];
 const DEFAULT_FINDING_CATEGORIES = [
@@ -39,8 +73,6 @@ interface FieldworkViewProps {
   activeSubTab: EngagementSubTabId;
   onSelectSubTab: (subTab: EngagementSubTabId) => void;
   currentUser: UserProfile;
-  onChangeUser: (user: UserProfile) => void;
-  canSimulateRole: boolean;
   userProfiles: UserProfile[];
   accessActive?: boolean;
   onApproveWorkingNote: (
@@ -74,17 +106,26 @@ interface FieldworkViewProps {
     reportRating?: string
   ) => void;
   onAdvanceEngagementStage?: (stageId: LifecycleStageId) => void;
+  onUpdateEngagement?: (engagement: AuditEngagement) => void;
+  onUpdateWorkingNote?: (engagementId: string, note: WorkingNote) => void;
+  onRescheduleEngagement?: (
+    engagementId: string,
+    newStartIso: string,
+    newEndIso: string,
+    reason: string,
+    newStatus: string
+  ) => void;
+  onScheduleNextCycle?: (engagementId: string, cycleMonths: number) => void;
+  onReleaseIssuesFromReport?: (engagement: AuditEngagement, includedFindingIds: string[]) => void;
 }
 
-interface AuditeeInquiry {
-  id: string;
-  ref: string;
-  subject: string;
-  assignedTo: string;
-  dueDate: string;
-  status: 'Pending auditee' | 'Responded' | 'Verified by IA';
-  responseSummary?: string;
-}
+const TEAM_ROLE_OPTIONS: EngagementTeamRole[] = [
+  'Engagement supervisor',
+  'Audit-in-charge',
+  'Staff auditor',
+  'IT auditor',
+  'Subject-matter expert',
+];
 
 export const FieldworkView: React.FC<FieldworkViewProps> = ({
   engagements,
@@ -93,8 +134,6 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
   activeSubTab,
   onSelectSubTab,
   currentUser,
-  onChangeUser,
-  canSimulateRole,
   userProfiles,
   accessActive = false,
   onApproveWorkingNote,
@@ -105,12 +144,24 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
   onUploadFile,
   onUpdateReport,
   onAdvanceEngagementStage,
+  onUpdateEngagement,
+  onUpdateWorkingNote,
+  onRescheduleEngagement,
+  onScheduleNextCycle,
+  onReleaseIssuesFromReport,
 }) => {
   const [selectedNoteModal, setSelectedNoteModal] = useState<WorkingNote | null>(null);
   const [reviewComment, setReviewComment] = useState('');
+  const [noteCommentVisibility, setNoteCommentVisibility] = useState<'Internal' | 'Shared with auditee'>('Internal');
+  const [showNoteVersions, setShowNoteVersions] = useState(false);
+  const [editingNoteInModal, setEditingNoteInModal] = useState(false);
+  const [editNoteProc, setEditNoteProc] = useState('');
+  const [editNoteObs, setEditNoteObs] = useState('');
+  const [editNoteConc, setEditNoteConc] = useState('Not concluded');
   const [securityBanner, setSecurityBanner] = useState<string | null>(null);
   const [actionToast, setActionToast] = useState<string | null>(null);
   const [showCockpitModal, setShowCockpitModal] = useState(false);
+  const [cockpitTab, setCockpitTab] = useState<'details' | 'team' | 'milestones' | 'docs'>('details');
 
   // Working notes sub-tab state
   const [showNewNoteModal, setShowNewNoteModal] = useState(false);
@@ -133,6 +184,9 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
   const [findingSeverities, setFindingSeverities] = useState(DEFAULT_FINDING_SEVERITIES);
   const [findingCategories, setFindingCategories] = useState(DEFAULT_FINDING_CATEGORIES);
   const [reportRatings, setReportRatings] = useState(DEFAULT_REPORT_RATINGS);
+  const [auditeeDirectory, setAuditeeDirectory] = useState<AuditeeDirectoryLookup[]>([]);
+  const [queueFilter, setQueueFilter] = useState<'pending' | 'all'>('pending');
+  const [reviewTabFilter, setReviewTabFilter] = useState<'all' | 'pending' | 'cleared'>('all');
   const [fndCondition, setFndCondition] = useState('');
   const [fndCriteria, setFndCriteria] = useState('');
   const [fndCause, setFndCause] = useState('');
@@ -158,39 +212,69 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
     fetchActiveMasterData('report_ratings', DEFAULT_REPORT_RATINGS).then((ratings) => {
       if (ratings.length > 0) setReportRatings(ratings);
     });
+    fetchMasterData<AuditeeDirectoryLookup[]>('auditee_directory', []).then((dirs) => {
+      if (Array.isArray(dirs)) {
+        setAuditeeDirectory(dirs.filter((d) => d && d.head && d.isActive !== false));
+      }
+    });
   }, []);
 
-  // Auditee sub-tab state (Inquiries & PBC requests + Action plan editing)
-  const [inquiries, setInquiries] = useState<AuditeeInquiry[]>([
-    {
-      id: 'inq-1',
-      ref: 'PBC-01',
-      subject: 'API Gateway WAF rate-limiting policy export & August migration change ticket',
-      assignedTo: 'E. Navarro (IT)',
-      dueDate: '20 Sept 2026',
-      status: 'Verified by IA',
-      responseSummary: 'Provided Cloudflare/Kong gateway YAML config and CR-2026-0814 log.',
-    },
-    {
-      id: 'inq-2',
-      ref: 'PBC-02',
-      subject: 'Redis cluster session revocation architecture & JWT TTL configuration',
-      assignedTo: 'E. Navarro (IT)',
-      dueDate: '26 Sept 2026',
-      status: 'Responded',
-      responseSummary: 'Submitted stateless token flow diagram; Redis deny-list patch scheduled in Sprint 42.',
-    },
-    {
-      id: 'inq-3',
-      ref: 'PBC-03',
-      subject: 'Mobile App v4.2 ProGuard & local crash diagnostic logger configuration',
-      assignedTo: 'C. Bautista (Mobile Lead)',
-      dueDate: '5 Oct 2026',
-      status: 'Pending auditee',
-    },
-  ]);
-  const [newInquirySubject, setNewInquirySubject] = useState('');
-  const [newInquiryAssignee, setNewInquiryAssignee] = useState('E. Navarro (IT)');
+  const assignableOwners = React.useMemo(() => {
+    const list: Array<{ key: string; label: string; head: string; unit: string; title: string; email?: string }> = [];
+    const seen = new Set<string>();
+    auditeeDirectory.forEach((d) => {
+      const label = `${d.head.trim()} (${d.unit.trim()})`;
+      const key = label.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        list.push({
+          key: d.id || key,
+          label,
+          head: d.head.trim(),
+          unit: d.unit.trim(),
+          title: d.title?.trim() || 'Unit Head',
+          email: d.email,
+        });
+      }
+    });
+    userProfiles
+      .filter((u) => u.accountStatus !== 'Inactive' && u.accountStatus !== 'Deactivated')
+      .forEach((u) => {
+        const unit = u.department || 'Internal Audit';
+        const label = `${u.name.trim()} (${unit})`;
+        const key = label.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          list.push({
+            key: u.id,
+            label,
+            head: u.name.trim(),
+            unit,
+            title: u.roleTitle || u.headerSubtitle || 'Staff',
+            email: u.email,
+          });
+        }
+      });
+    return list;
+  }, [auditeeDirectory, userProfiles]);
+
+  const lookupOwnerDetails = (value: string) => {
+    const trimmed = value.trim().toLowerCase();
+    if (!trimmed) return undefined;
+    return (
+      assignableOwners.find((o) => o.label.toLowerCase() === trimmed) ||
+      assignableOwners.find((o) => o.head.toLowerCase() === trimmed) ||
+      assignableOwners.find((o) => trimmed.startsWith(o.head.toLowerCase()))
+    );
+  };
+
+  // Auditee PBC & Action Plan state
+  const [pbcNewTitle, setPbcNewTitle] = useState('');
+  const [pbcNewDue, setPbcNewDue] = useState('');
+  const [pbcAuditeePicker, setPbcAuditeePicker] = useState('');
+  const [pbcMsgDrafts, setPbcMsgDrafts] = useState<Record<string, string>>({});
+  const [pbcFileDrafts, setPbcFileDrafts] = useState<Record<string, string>>({});
+  const [sharedReplyDrafts, setSharedReplyDrafts] = useState<Record<string, string>>({});
   const [editingFindingPlan, setEditingFindingPlan] = useState<AuditFinding | null>(null);
   const [planOwnerInput, setPlanOwnerInput] = useState('');
   const [planDateInput, setPlanDateInput] = useState('');
@@ -204,33 +288,113 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
 
   // Report sub-tab state
   const [execSummaryDraft, setExecSummaryDraft] = useState<string>('');
+  const [exclusionDrafts, setExclusionDrafts] = useState<Record<string, string>>({});
+
+  // Cockpit editing state
+  const [objectivesDraft, setObjectivesDraft] = useState('');
+  const [scopeDraft, setScopeDraft] = useState('');
+  const [criteriaDraft, setCriteriaDraft] = useState('');
+  const [addresseeNameDraft, setAddresseeNameDraft] = useState('');
+  const [addresseeTitleDraft, setAddresseeTitleDraft] = useState('');
+  const [copyFurnishedDraft, setCopyFurnishedDraft] = useState('');
+  const [newMemberName, setNewMemberName] = useState('');
+  const [newMemberRole, setNewMemberRole] = useState<EngagementTeamRole>('Staff auditor');
+  const [newMemberHours, setNewMemberHours] = useState(80);
+  const [reschedStart, setReschedStart] = useState('');
+  const [reschedEnd, setReschedEnd] = useState('');
+  const [reschedReason, setReschedReason] = useState('');
+  const [reschedStatus, setReschedStatus] = useState('Keep current');
+  const [nextCycleMonths, setNextCycleMonths] = useState(12);
+  const [drlItemInput, setDrlItemInput] = useState('');
+
   // Audit trail sub-tab state
   const [trailSearch, setTrailSearch] = useState('');
+
+  const hydratedEngagements = React.useMemo(
+    () => engagements.map(hydrateEngagementWorkflow),
+    [engagements]
+  );
+
+  const hydratedSelected = React.useMemo(
+    () => (selectedEngagement ? hydrateEngagementWorkflow(selectedEngagement) : null),
+    [selectedEngagement]
+  );
+
+  useEffect(() => {
+    if (!hydratedSelected) return;
+    setObjectivesDraft(hydratedSelected.objectives ?? '');
+    setScopeDraft(hydratedSelected.scope ?? '');
+    setCriteriaDraft(hydratedSelected.criteria ?? '');
+    setAddresseeNameDraft(hydratedSelected.addresseeName ?? '');
+    setAddresseeTitleDraft(hydratedSelected.addresseeTitle ?? '');
+    setCopyFurnishedDraft(hydratedSelected.copyFurnished ?? '');
+    setExecSummaryDraft(hydratedSelected.executiveSummary ?? '');
+    const { startIso, endIso } = ensureIsoEngagementDates(hydratedSelected);
+    setReschedStart(startIso);
+    setReschedEnd(endIso);
+    setReschedReason('');
+    setReschedStatus('Keep current');
+    const excl: Record<string, string> = {};
+    Object.entries(hydratedSelected.reportWorkflow?.includedFindings ?? {}).forEach(([id, entry]) => {
+      if (entry.exclusionReason) excl[id] = entry.exclusionReason;
+    });
+    setExclusionDrafts(excl);
+  }, [hydratedSelected?.id]);
+
+  // Keep selectedNoteModal synchronized with latest engagement state
+  useEffect(() => {
+    if (!selectedNoteModal || !hydratedSelected) return;
+    const latest = hydratedSelected.workingNotes.find((w) => w.id === selectedNoteModal.id);
+    if (latest && latest !== selectedNoteModal) {
+      setSelectedNoteModal(latest);
+    }
+  }, [hydratedSelected, selectedNoteModal?.id]);
 
   const notify = (msg: string) => {
     setActionToast(msg);
     setTimeout(() => setActionToast(null), 4000);
   };
 
-  // Ongoing audits (Reporting or In progress)
-  const ongoingAudits = engagements.filter(
-    (e) => e.status === 'Reporting' || e.status === 'In progress'
+  // Ongoing audits (In progress, Reporting, or Planned/Scheduled with NL Sent & TA Signed)
+  const ongoingAudits = hydratedEngagements.filter(isEngagementOngoingInFieldwork);
+  const plannedScheduledAudits = hydratedEngagements.filter(
+    (e) => !isEngagementOngoingInFieldwork(e) && e.status !== 'Closed' && e.status !== 'Cancelled'
   );
 
-  // Queue items across all engagements waiting for review matching Audit-Management-System (10).png
-  const queueItems = [...engagements]
+  // Queue items across all engagements waiting for review (or all reviewable items when toggled)
+  const pendingQueueItems = [...hydratedEngagements]
     .reverse()
     .flatMap((eng) =>
       eng.workingNotes
-        .filter((wn) => wn.status === 'For head review' || wn.status === 'Returned')
+        .filter(
+          (wn) =>
+            wn.status === 'For head review' ||
+            wn.status === 'For independent review' ||
+            wn.status === 'Returned' ||
+            wn.status === 'Returned by head' ||
+            wn.status === 'Returned by reviewer'
+        )
         .map((wn) => ({
           note: wn,
           engagement: eng,
         }))
     );
 
-  // 1. If no engagement is selected, render Fieldwork Overview (Working as, My queue, Ongoing audits) matching Audit-Management-System (4).png
-  if (!selectedEngagement) {
+  const allQueueItems = [...hydratedEngagements]
+    .reverse()
+    .flatMap((eng) =>
+      eng.workingNotes
+        .filter((wn) => wn.status !== 'Draft')
+        .map((wn) => ({
+          note: wn,
+          engagement: eng,
+        }))
+    );
+
+  const queueItems = queueFilter === 'all' ? allQueueItems : pendingQueueItems;
+
+  // 1. If no engagement is selected, render Fieldwork Overview (My queue, Ongoing audits, Pre-fieldwork planned audits)
+  if (!hydratedSelected) {
     const ongoingCards = ongoingAudits.map((e) => {
       const critCount = e.findings.filter((f) => f.severity === "Critical").length;
       const highCount = e.findings.filter((f) => f.severity === "High").length;
@@ -266,53 +430,47 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
 
     return (
       <div className="space-y-4">
-        {/* Preview User Switcher — only shown when admin is in preview/simulation mode */}
-        {canSimulateRole && (
-          <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs px-5 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
-            <div className="flex-1 max-w-md">
-              <label
-                htmlFor="working-as-select"
-                className="block text-[11.5px] font-semibold text-slate-600 dark:text-purple-200/80 mb-1"
-              >
-                Previewing fieldwork as
-              </label>
-              <select
-                id="working-as-select"
-                value={currentUser.id}
-                onChange={(e) => {
-                  const found = userProfiles.find((u) => u.id === e.target.value);
-                  if (found) onChangeUser(found);
-                }}
-                className="w-full px-3.5 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-[13px] font-medium text-slate-900 dark:text-purple-50 focus:outline-none focus:border-[#542D84]"
-              >
-                {userProfiles.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.name} – {u.roleTitle}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-purple-300/75 md:max-w-md leading-relaxed">
-              Preview mode: switch user to test role-specific fieldwork queues and review permissions.
-            </p>
-          </div>
-        )}
-
-        {/* My Queue Card matching Audit-Management-System (4).png */}
+        {/* My Queue Card */}
         <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
-          <div className="flex items-start justify-between gap-4">
+          <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
               <h2 className="text-[18px] font-bold text-slate-900 dark:text-purple-50 tracking-tight">
                 My queue
               </h2>
               <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
-                Items waiting for you as reviewer, and your items returned with comments.
+                Items waiting for you as reviewer, returned items, and cleared review history.
               </p>
             </div>
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#FBE7D3] text-[#B8500B] tabular-nums">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#D97724]" />
-              {queueItems.length} items
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-full border border-slate-300/80 dark:border-purple-300/20 bg-white/70 dark:bg-[#1B1330]/70 p-0.5 text-[11px] font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setQueueFilter('pending')}
+                  className={`px-2.5 py-1 rounded-full cursor-pointer transition-colors ${
+                    queueFilter === 'pending'
+                      ? 'bg-[#492785] text-white'
+                      : 'text-slate-600 dark:text-purple-200 hover:text-slate-900'
+                  }`}
+                >
+                  Pending ({pendingQueueItems.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQueueFilter('all')}
+                  className={`px-2.5 py-1 rounded-full cursor-pointer transition-colors ${
+                    queueFilter === 'all'
+                      ? 'bg-[#492785] text-white'
+                      : 'text-slate-600 dark:text-purple-200 hover:text-slate-900'
+                  }`}
+                >
+                  All incl. approved ({allQueueItems.length})
+                </button>
+              </div>
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#FBE7D3] text-[#B8500B] tabular-nums">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#D97724]" />
+                {queueItems.length} items
+              </span>
+            </div>
           </div>
 
           <div className="mt-4 overflow-x-auto">
@@ -331,7 +489,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     key={note.id}
                     onClick={() => {
                       onSelectEngagement(engagement);
-                      onSelectSubTab('dashboard');
+                      onSelectSubTab('review');
                       setSelectedNoteModal(note);
                     }}
                     className="hover:bg-purple-50/40 transition-colors cursor-pointer"
@@ -344,7 +502,12 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                       {engagement.title}
                     </td>
                     <td className="py-3.5 px-4">
-                      {note.status === 'For independent review' ? (
+                      {note.status === 'Cleared' ? (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#DCEFE2] text-[#1E6339]">
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#1E6339]" />
+                          Approved &amp; Cleared
+                        </span>
+                      ) : note.status === 'For independent review' ? (
                         <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#E4DDF8] dark:bg-purple-500/25 text-[#492785] dark:text-purple-300">
                           <span className="w-1.5 h-1.5 rounded-full bg-[#492785]" />
                           For independent review
@@ -365,7 +528,9 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                 {queueItems.length === 0 && (
                   <tr>
                     <td colSpan={4} className="py-6 text-center text-xs text-slate-500 dark:text-purple-300/75">
-                      All review items in your queue have been cleared.
+                      {queueFilter === 'pending' && allQueueItems.length > 0
+                        ? 'All pending review items are cleared. Switch to "All incl. approved" to inspect approved items.'
+                        : 'No review items in queue yet.'}
                     </td>
                   </tr>
                 )}
@@ -415,10 +580,15 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                             <span className="w-1.5 h-1.5 rounded-full bg-[#D97724]" />
                             Reporting
                           </span>
-                        ) : (
+                        ) : card.status === 'In progress' ? (
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#E4DDF8] dark:bg-purple-500/25 text-[#492785] dark:text-purple-300">
                             <span className="w-1.5 h-1.5 rounded-full bg-[#492785]" />
                             In progress
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
+                            Ready to start
                           </span>
                         )}
                       </div>
@@ -428,7 +598,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                       </h3>
 
                       <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-1.5 leading-relaxed">
-                        {card.meta}
+                        {card.meta} · <span className="font-mono-tabular">{matchedEng.readyRatio}</span>
                       </p>
 
                       <div className="mt-3">
@@ -490,16 +660,76 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             </div>
           )}
         </div>
+
+        {/* Planned & Scheduled Pre-Fieldwork Queue */}
+        {plannedScheduledAudits.length > 0 && (
+          <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <h2 className="text-[17px] font-bold text-slate-900 dark:text-purple-50 tracking-tight">
+                  Planned &amp; scheduled — pre-fieldwork readiness ({plannedScheduledAudits.length})
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
+                  Complete the 9 readiness checks, sign independence declarations, and send the Notification Letter (NL) and Team Assignment Memo (TA) to start fieldwork.
+                </p>
+              </div>
+            </div>
+            <div className="mt-4 divide-y divide-slate-200/70 dark:divide-purple-300/10 text-xs">
+              {plannedScheduledAudits.map((pe) => {
+                const gate = canStartFieldwork(pe);
+                return (
+                  <div key={pe.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="font-bold text-slate-900 dark:text-purple-50">
+                        <span className="font-mono-tabular">{pe.ref}</span> · {pe.title}
+                      </div>
+                      <div className="text-slate-500 dark:text-purple-300/75 mt-0.5">
+                        {pe.department} · AIC: <strong className="text-slate-700 dark:text-purple-200">{pe.lead}</strong> · {pe.startDate} – {pe.endDate} ·{' '}
+                        <span className="font-mono-tabular font-semibold text-[#492785] dark:text-purple-300">{pe.readyRatio}</span>
+                      </div>
+                      {!gate.allowed && (
+                        <div className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5">
+                          Gate: {gate.reason}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-purple-200 font-semibold">
+                        {pe.status}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectEngagement(pe);
+                          onSelectSubTab('dashboard');
+                          setCockpitTab('docs');
+                          setShowCockpitModal(true);
+                        }}
+                        className="px-3 py-1.5 bg-[#492785] hover:bg-[#3b1f6b] text-white font-semibold rounded-md cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        Prepare readiness &amp; docs
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
     );
   }
 
   // 2. Selected Engagement Detail View
-  const eng = selectedEngagement;
-  const completedTimelineCount = eng.timelineActivities.filter(
-    (a) => a.status === 'Completed'
-  ).length;
-  const totalTimelineCount = eng.timelineActivities.length || 9;
+  const eng = hydratedSelected;
+  const readiness = computeReadinessChecks(eng);
+  const startGate = canStartFieldwork(eng);
+  const completedTimelineCount = eng.workflowMilestones && eng.workflowMilestones.length > 0
+    ? eng.workflowMilestones.filter((m) => m.done).length
+    : eng.timelineActivities.filter((a) => a.status === 'Completed').length;
+  const totalTimelineCount = eng.workflowMilestones && eng.workflowMilestones.length > 0
+    ? eng.workflowMilestones.length
+    : eng.timelineActivities.length || 9;
   const pastDueActivities = eng.timelineActivities.filter((a) => a.status === 'Past due');
   const notesWithExceptions = eng.workingNotes.filter((n) => n.hasException).length;
   const clearedNotes = eng.workingNotes.filter((n) => n.status === 'Cleared').length;
@@ -507,7 +737,9 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
     (n) =>
       n.status === 'For head review' ||
       n.status === 'For independent review' ||
-      n.status === 'Returned'
+      n.status === 'Returned' ||
+      n.status === 'Returned by head' ||
+      n.status === 'Returned by reviewer'
   );
   const headReviewCount = eng.workingNotes.filter(
     (n) => n.status === 'For head review'
@@ -515,7 +747,9 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
   const indReviewCount = eng.workingNotes.filter(
     (n) => n.status === 'For independent review'
   ).length;
-  const returnedCount = eng.workingNotes.filter((n) => n.status === 'Returned').length;
+  const returnedCount = eng.workingNotes.filter(
+    (n) => n.status === 'Returned' || n.status === 'Returned by head' || n.status === 'Returned by reviewer'
+  ).length;
 
   const criticalFindings = eng.findings.filter((f) => f.severity === 'Critical').length;
   const highFindings = eng.findings.filter((f) => f.severity === 'High').length;
@@ -523,16 +757,104 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
     (f) => f.severity === 'Medium' || f.severity === 'Low'
   ).length;
 
+  const clearedReviewNotes = eng.workingNotes.filter((n) => n.status === 'Cleared');
+  const allReviewableNotes = eng.workingNotes.filter((n) => n.status !== 'Draft');
+  const displayedReviewNotes =
+    reviewTabFilter === 'pending'
+      ? pendingReviewNotes
+      : reviewTabFilter === 'cleared'
+      ? clearedReviewNotes
+      : allReviewableNotes;
+
   const SUB_TABS: { id: EngagementSubTabId; label: string; count?: number }[] = [
     { id: 'dashboard', label: 'Dashboard' },
     { id: 'working-notes', label: 'Working notes', count: eng.workingNotes.length },
     { id: 'findings', label: 'Findings', count: eng.findings.length },
-    { id: 'review', label: 'Review', count: pendingReviewNotes.length },
-    { id: 'auditee', label: 'Auditee', count: eng.findings.length },
+    { id: 'review', label: 'Review', count: allReviewableNotes.length },
+    { id: 'auditee', label: 'Auditee', count: (eng.documentRequests ?? []).length + eng.findings.length },
     { id: 'files', label: 'Files', count: eng.files.length },
     { id: 'report', label: 'Report' },
     { id: 'audit-trail', label: 'Audit trail' },
   ];
+
+  const saveEngagementPatch = (patch: Partial<AuditEngagement>, actionText?: string, detailText?: string) => {
+    const todayStr = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+    const logEntry = actionText
+      ? [
+          {
+            id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            timestamp: todayStr,
+            actor: currentUser.name,
+            action: actionText,
+            detail: detailText,
+          },
+          ...(eng.activityLog ?? []),
+        ]
+      : eng.activityLog;
+    const merged = hydrateEngagementWorkflow({
+      ...eng,
+      ...patch,
+      activityLog: logEntry,
+      modifiedBy: getCurrentAccountEmail(),
+      modifiedAt: new Date().toISOString(),
+    });
+    onUpdateEngagement?.(merged);
+    return merged;
+  };
+
+  const persistWorkingNote = (updatedNote: WorkingNote, actionText?: string) => {
+    if (onUpdateWorkingNote) {
+      onUpdateWorkingNote(eng.id, updatedNote);
+    } else if (onUpdateEngagement) {
+      const updatedNotes = eng.workingNotes.map((w) => (w.id === updatedNote.id ? updatedNote : w));
+      saveEngagementPatch({ workingNotes: updatedNotes }, actionText);
+    }
+    setSelectedNoteModal((prev) => (prev && prev.id === updatedNote.id ? updatedNote : prev));
+  };
+
+  const handleStartFieldwork = () => {
+    setSecurityBanner(null);
+    if (!startGate.allowed) {
+      setSecurityBanner(startGate.reason || 'Pre-fieldwork readiness gate incomplete.');
+      setCockpitTab('docs');
+      setShowCockpitModal(true);
+      return;
+    }
+    const updatedMilestones = (eng.workflowMilestones ?? []).map((m) =>
+      m.key === 'entrance'
+        ? { ...m, done: true, doneAt: formatDateForDisplay(new Date().toISOString().slice(0, 10)) }
+        : m
+    );
+    saveEngagementPatch(
+      {
+        status: 'In progress',
+        lifecycleStage: 2,
+        workflowMilestones: updatedMilestones,
+      },
+      'Fieldwork started',
+      'Notification Letter Sent & Team Assignment Memo Signed'
+    );
+    notify(`${eng.ref} started — status moved to "In progress".`);
+  };
+
+  const handleMoveToReporting = () => {
+    const updatedMilestones = (eng.workflowMilestones ?? []).map((m) =>
+      m.key === 'fieldwork'
+        ? { ...m, done: true, doneAt: formatDateForDisplay(new Date().toISOString().slice(0, 10)) }
+        : m
+    );
+    saveEngagementPatch(
+      {
+        status: 'Reporting',
+        lifecycleStage: 3,
+        fieldworkPct: Math.max(eng.fieldworkPct, 80),
+        workflowMilestones: updatedMilestones,
+      },
+      'Engagement moved to Reporting',
+      'Fieldwork phase completed and report drafting initiated'
+    );
+    notify(`${eng.ref} moved to Reporting (Stage 03).`);
+  };
 
   const handleReviewAction = (
     note: WorkingNote,
@@ -540,6 +862,18 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
     rawComment?: string
   ) => {
     setSecurityBanner(null);
+    // Maker-Checker SoD checks on approvals
+    if (
+      (targetStatus === 'For independent review' || targetStatus === 'Cleared') &&
+      accessActive &&
+      currentUser.name === note.author &&
+      !currentUser.canApproveCAE
+    ) {
+      setSecurityBanner(
+        `Segregation of Duties (SoD): ${currentUser.name} prepared ${note.ref} and cannot approve their own working note.`
+      );
+      return;
+    }
     if (targetStatus === 'Cleared') {
       const check = checkWorkingNoteReviewPermission(
         currentUser,
@@ -551,9 +885,63 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
         setSecurityBanner(check.reason || 'Access denied by Segregation of Duties policy.');
         return;
       }
+      if (
+        accessActive &&
+        note.status === 'For independent review' &&
+        eng.headReviewer === currentUser.name &&
+        eng.independentReviewer !== currentUser.name &&
+        !currentUser.canApproveCAE
+      ) {
+        setSecurityBanner(
+          `Segregation of Duties (SoD): Head reviewer (${eng.headReviewer}) cannot perform final Independent Review clearance.`
+        );
+        return;
+      }
     }
     const cleanComment = rawComment ? sanitizeMultiline(rawComment, 800) : undefined;
-    onApproveWorkingNote(eng.id, note.id, targetStatus, cleanComment);
+    const nowStr = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+    const nextVersions: WorkingNoteVersion[] = [
+      ...(note.versions ?? []),
+      {
+        version: (note.versions?.length ?? 0) + 1,
+        at: nowStr,
+        by: currentUser.name,
+        action: `Status → ${targetStatus}`,
+        procedure: note.testingProcedure,
+        observations: note.observations,
+        conclusion: note.conclusion,
+        status: targetStatus,
+        hasException: note.hasException,
+      },
+    ];
+    const nextComments: WorkingNoteComment[] = cleanComment
+      ? [
+          ...(note.comments ?? []),
+          {
+            id: `wnc-${Date.now()}`,
+            at: nowStr,
+            by: currentUser.name,
+            role: currentUser.headerSubtitle || currentUser.roleTitle,
+            text: cleanComment,
+            visibility: 'Internal',
+          },
+        ]
+      : note.comments ?? [];
+
+    if (onUpdateWorkingNote) {
+      onUpdateWorkingNote(eng.id, {
+        ...note,
+        status: targetStatus,
+        updatedAt: nowStr,
+        reviewerComments: cleanComment || note.reviewerComments,
+        versions: nextVersions,
+        comments: nextComments,
+        modifiedBy: getCurrentAccountEmail(),
+        modifiedAt: new Date().toISOString(),
+      });
+    } else {
+      onApproveWorkingNote(eng.id, note.id, targetStatus, cleanComment);
+    }
     notify(`${note.ref} updated to "${targetStatus}" by ${currentUser.name}.`);
   };
 
@@ -689,9 +1077,9 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
       setFindingFormError('Complete Effect, Recommendation, Action Owner, and Target Remediation Date.');
       return;
     }
-    const nextIdx = eng.findings.length + 1;
+    const nextIdx = nextIdentifierSequence(eng.findings, 'FN');
     const newFinding: AuditFinding = {
-      id: formatIdentifier('FN', nextIdx).toLowerCase(),
+      id: createUniqueRecordId('fn'),
       ref: formatIdentifier('FN', nextIdx),
       title: safeTitle,
       severity: fndSeverity,
@@ -731,7 +1119,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
     }
     setSecurityBanner(null);
     const createdFile: AuditFile = {
-      id: formatIdentifier('AF', eng.files.length + 1).toLowerCase(),
+      id: createUniqueRecordId('af'),
       name: check.sanitizedName,
       folder: uploadFolder,
       size: `${uploadSizeKB} KB`,
@@ -774,18 +1162,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
         </button>
 
         <div className="text-slate-600 dark:text-purple-200/80">
-          Working as <strong className="font-bold text-slate-900 dark:text-purple-50">{currentUser.name}</strong>{' '}
-          <button
-            type="button"
-            onClick={() => {
-              const idx = userProfiles.findIndex((u) => u.id === currentUser.id);
-              const next = userProfiles[(idx + 1) % userProfiles.length];
-              onChangeUser(next);
-            }}
-            className="underline hover:text-slate-900 ml-1 cursor-pointer"
-          >
-            change
-          </button>
+          Signed in as <strong className="font-bold text-slate-900 dark:text-purple-50">{currentUser.name}</strong>
         </div>
       </div>
 
@@ -822,7 +1199,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <div className="text-[11px] font-semibold tracking-[0.08em] text-slate-500 dark:text-purple-300/75 uppercase font-mono-tabular">
-              {eng.ref} · {eng.category.toUpperCase()} · FIELDWORK
+              {eng.ref} · {eng.category.toUpperCase()} · STAGE 0{eng.lifecycleStage} ({LIFECYCLE_STAGES.find((s) => s.id === eng.lifecycleStage)?.title.toUpperCase() || 'FIELDWORK'})
             </div>
             <h2 className="text-[22px] font-bold text-slate-900 dark:text-purple-50 tracking-tight mt-0.5">
               {eng.title}
@@ -833,16 +1210,49 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             <button
               type="button"
               onClick={() => onSelectEngagement(null)}
-              className="px-3.5 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 text-slate-700 dark:text-purple-200 text-xs font-semibold rounded-md border border-slate-300/90 dark:border-purple-300/25 transition-colors cursor-pointer"
+              className="px-3.5 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 text-slate-700 dark:text-purple-200 text-xs font-semibold rounded-md border border-slate-300/90 dark:border-purple-300/25 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               ← All audits
             </button>
+            {(eng.status === 'Planned' || eng.status === 'Scheduled') && (
+              <button
+                type="button"
+                onClick={handleStartFieldwork}
+                className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Start fieldwork
+              </button>
+            )}
+            {eng.status === 'In progress' && (
+              <button
+                type="button"
+                onClick={handleMoveToReporting}
+                className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Move to reporting
+              </button>
+            )}
+            {eng.status === 'Closed' && onScheduleNextCycle && (
+              <button
+                type="button"
+                onClick={() => {
+                  onScheduleNextCycle(eng.id, nextCycleMonths);
+                  notify(`Next-cycle audit scheduled (+${nextCycleMonths} months).`);
+                }}
+                className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Schedule next cycle
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setShowCockpitModal(true)}
-              className="px-3.5 py-2 bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold rounded-md transition-colors cursor-pointer"
+              onClick={() => {
+                setCockpitTab('details');
+                setShowCockpitModal(true);
+              }}
+              className="px-3.5 py-2 bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              Engagement cockpit
+              Stage roadmap &amp; cockpit ({readiness.ratio})
             </button>
           </div>
         </div>
@@ -851,6 +1261,9 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
           <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#E4DDF8] dark:bg-purple-500/25 text-[#492785] dark:text-purple-300">
             <span className="w-1.5 h-1.5 rounded-full bg-[#492785]" />
             {eng.status}
+          </span>
+          <span className="font-mono-tabular font-semibold text-slate-700 dark:text-purple-200">
+            {readiness.ratio}
           </span>
           <span>
             {eng.entityName} · {eng.department}
@@ -1109,8 +1522,8 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
               </div>
 
               <div className="mt-4 divide-y divide-slate-200/70 dark:divide-purple-300/10">
-                {eng.activityLog.map((log) => (
-                  <div key={log.id} className="py-3 first:pt-0">
+                {eng.activityLog.map((log, idx) => (
+                  <div key={`${log.id}-${idx}`} className="py-3 first:pt-0">
                     <div className="text-[11.5px] font-mono-tabular text-slate-500 dark:text-purple-300/75">
                       {log.timestamp} · {log.actor}
                     </div>
@@ -1148,10 +1561,13 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                 className="px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs font-medium text-slate-800 dark:text-purple-100"
               >
                 <option value="All">All notes ({eng.workingNotes.length})</option>
-                <option value="For independent review">For independent review</option>
+                <option value="Draft">Draft</option>
                 <option value="For head review">For head review</option>
-                <option value="Cleared">Cleared</option>
+                <option value="Returned by head">Returned by head</option>
+                <option value="For independent review">For independent review</option>
+                <option value="Returned by reviewer">Returned by reviewer</option>
                 <option value="Returned">Returned</option>
+                <option value="Cleared">Cleared</option>
                 <option value="Exceptions">With exceptions ({notesWithExceptions})</option>
               </select>
               <button
@@ -1161,7 +1577,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                   setNoteFormError(null);
                   setShowNewNoteModal(true);
                 }}
-                className="px-3.5 py-2 bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold rounded-md cursor-pointer"
+                className="px-3.5 py-2 bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap shrink-0"
               >
                 New working note
               </button>
@@ -1189,13 +1605,23 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                         No exception
                       </span>
                     )}
+                    {wn.shared && (
+                      <span className="px-2 py-0.5 rounded bg-sky-100 dark:bg-sky-500/20 text-sky-900 dark:text-sky-200 text-[11px] font-semibold">
+                        Shared with auditee
+                      </span>
+                    )}
+                    {(wn.versions?.length ?? 0) > 0 && (
+                      <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-white/10 text-slate-600 dark:text-purple-200 text-[10.5px] font-mono-tabular">
+                        v{wn.versions!.length}
+                      </span>
+                    )}
                   </div>
                   <div className="text-xs text-slate-500 dark:text-purple-300/75">
                     Control Area: <strong className="text-slate-700 dark:text-purple-200">{wn.controlArea}</strong> ·
                     Prepared by <strong className="text-slate-700 dark:text-purple-200">{wn.author}</strong> · Updated{' '}
                     <span className="font-mono-tabular">{wn.updatedAt}</span>
                   </div>
-                  <div className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-3 bg-slate-50/90 p-3 rounded-md border border-slate-200/80 dark:border-purple-300/15 text-xs">
+                  <div className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-3 bg-slate-50/90 dark:bg-white/[0.04] p-3 rounded-md border border-slate-200/80 dark:border-purple-300/15 text-xs">
                     <div>
                       <span className="font-semibold text-slate-800 dark:text-purple-100 block mb-0.5">
                         Walkthrough &amp; Testing Procedure:
@@ -1203,6 +1629,14 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                       <span className="text-slate-600 dark:text-purple-200/80 leading-relaxed">
                         {wn.testingProcedure}
                       </span>
+                      {wn.observations && (
+                        <div className="mt-1.5 pt-1.5 border-t border-slate-200/75 dark:border-purple-300/15">
+                          <span className="font-semibold text-slate-800 dark:text-purple-100 block mb-0.5">
+                            Observations:
+                          </span>
+                          <span className="text-slate-600 dark:text-purple-200/80">{wn.observations}</span>
+                        </div>
+                      )}
                     </div>
                     <div>
                       <span className="font-semibold text-slate-800 dark:text-purple-100 block mb-0.5">
@@ -1225,7 +1659,9 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                         ? 'bg-[#DCEFE2] text-[#1E6339]'
                         : wn.status === 'For head review'
                         ? 'bg-[#DCE8FB] text-[#1D4ED8]'
-                        : wn.status === 'Returned'
+                        : wn.status === 'For independent review'
+                        ? 'bg-[#E4DDF8] text-[#492785]'
+                        : wn.status.startsWith('Returned')
                         ? 'bg-amber-100 text-amber-900 dark:text-amber-200'
                         : 'bg-slate-200 text-slate-800 dark:text-purple-100'
                     }`}
@@ -1233,28 +1669,51 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     {wn.status}
                   </span>
 
-                  <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                  <div className="flex flex-wrap items-center justify-end gap-1.5 mt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextShared = !wn.shared;
+                        persistWorkingNote(
+                          {
+                            ...wn,
+                            shared: nextShared,
+                            sharedAt: nextShared ? new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : undefined,
+                            sharedBy: nextShared ? currentUser.name : undefined,
+                          },
+                          nextShared ? `Shared ${wn.ref} with auditee` : `Unshared ${wn.ref} from auditee portal`
+                        );
+                        notify(nextShared ? `${wn.ref} shared to Auditee My Audits portal.` : `${wn.ref} removed from Auditee portal.`);
+                      }}
+                      className="px-2.5 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 hover:bg-sky-50 dark:hover:bg-sky-500/15 border border-slate-300/90 dark:border-purple-300/25 rounded text-xs font-semibold text-slate-700 dark:text-purple-200 cursor-pointer whitespace-nowrap"
+                    >
+                      {wn.shared ? 'Unshare' : 'Share with auditee'}
+                    </button>
                     {wn.hasException && (
                       <button
                         type="button"
                         onClick={() => {
                           setFndLinkedNote(wn.ref);
                           setFndTitle(wn.title);
-                          setFndCondition(wn.conclusion);
+                          setFndCondition(wn.observations || wn.conclusion);
                           setFindingModalStep(0);
                           setFindingFormError(null);
                           setShowNewFindingModal(true);
                           onSelectSubTab('findings');
                         }}
-                        className="px-2.5 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-100/60 dark:hover:bg-purple-500/20 border border-[#542D84]/40 text-[#542D84] dark:text-purple-300 rounded text-xs font-semibold cursor-pointer"
+                        className="px-2.5 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-100/60 dark:hover:bg-purple-500/20 border border-[#542D84]/40 text-[#542D84] dark:text-purple-300 rounded text-xs font-semibold cursor-pointer whitespace-nowrap"
                       >
                         + Escalate to finding
                       </button>
                     )}
                     <button
                       type="button"
-                      onClick={() => setSelectedNoteModal(wn)}
-                      className="px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 border border-slate-300/90 dark:border-purple-300/25 rounded text-xs font-semibold text-slate-800 dark:text-purple-100 cursor-pointer"
+                      onClick={() => {
+                        setShowNoteVersions(false);
+                        setEditingNoteInModal(false);
+                        setSelectedNoteModal(wn);
+                      }}
+                      className="px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 border border-slate-300/90 dark:border-purple-300/25 rounded text-xs font-semibold text-slate-800 dark:text-purple-100 cursor-pointer whitespace-nowrap"
                     >
                       Open &amp; review
                     </button>
@@ -1427,62 +1886,113 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-[17px] font-bold text-slate-900 dark:text-purple-50">
-                  Supervisory Review Queue ({pendingReviewNotes.length})
+                  Supervisory Review Register ({allReviewableNotes.length})
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
-                  Working papers awaiting Head Reviewer ({eng.headReviewer}) or Independent Reviewer sign-off. Segregation of Duties prevents self-approval when RBAC is active.
+                  Working papers awaiting review and approved/cleared sign-offs by Head Reviewer ({eng.headReviewer}) or Independent Reviewer. Approved items remain visible for audit inspection.
                 </p>
               </div>
-              <span className="px-2.5 py-1 rounded-full bg-[#E4DDF8] dark:bg-purple-500/25 text-[#492785] dark:text-purple-300 text-xs font-semibold">
-                Reviewer: {currentUser.name} ({currentUser.roleTitle})
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-full border border-slate-300/80 dark:border-purple-300/20 bg-white/70 dark:bg-[#1B1330]/70 p-0.5 text-[11px] font-semibold">
+                  {([
+                    { id: 'all', label: `All (${allReviewableNotes.length})` },
+                    { id: 'pending', label: `For review (${pendingReviewNotes.length})` },
+                    { id: 'cleared', label: `Approved & Cleared (${clearedReviewNotes.length})` },
+                  ] as const).map((pill) => (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      onClick={() => setReviewTabFilter(pill.id)}
+                      className={`px-2.5 py-1 rounded-full cursor-pointer transition-colors ${
+                        reviewTabFilter === pill.id
+                          ? 'bg-[#492785] text-white'
+                          : 'text-slate-600 dark:text-purple-200 hover:text-slate-900'
+                      }`}
+                    >
+                      {pill.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="px-2.5 py-1 rounded-full bg-[#E4DDF8] dark:bg-purple-500/25 text-[#492785] dark:text-purple-300 text-xs font-semibold">
+                  Reviewer: {currentUser.name} ({currentUser.roleTitle})
+                </span>
+              </div>
             </div>
 
             <div className="mt-4 divide-y divide-slate-200/70 dark:divide-purple-300/10">
-              {pendingReviewNotes.map((wn) => (
-                <div
-                  key={wn.id}
-                  className="py-4 flex flex-wrap items-center justify-between gap-4"
-                >
-                  <div>
-                    <div className="text-sm font-bold text-slate-900 dark:text-purple-50">
-                      <span className="font-mono-tabular">{wn.ref}</span> {wn.title}
+              {displayedReviewNotes.map((wn) => {
+                const isCleared = wn.status === 'Cleared';
+                return (
+                  <div
+                    key={wn.id}
+                    className="py-4 flex flex-wrap items-center justify-between gap-4"
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2 text-sm font-bold text-slate-900 dark:text-purple-50">
+                        <span>
+                          <span className="font-mono-tabular">{wn.ref}</span> {wn.title}
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                            isCleared
+                              ? 'bg-[#DCEFE2] text-[#1E6339]'
+                              : wn.status === 'Returned'
+                              ? 'bg-rose-100 text-[#B93829]'
+                              : wn.status === 'For independent review'
+                              ? 'bg-[#E4DDF8] dark:bg-purple-500/25 text-[#492785] dark:text-purple-300'
+                              : 'bg-[#DCE8FB] text-[#1D4ED8]'
+                          }`}
+                        >
+                          {isCleared ? 'Approved & Cleared' : wn.status}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-600 dark:text-purple-200/80 mt-0.5">
+                        Prepared by: <strong>{wn.author}</strong> · Control Area: {wn.controlArea}
+                        {wn.reviewerComments ? ` · Review note: ${wn.reviewerComments}` : ''}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-purple-300/75 mt-1">{wn.conclusion}</div>
                     </div>
-                    <div className="text-xs text-slate-600 dark:text-purple-200/80 mt-0.5">
-                      Stage: <strong>{wn.status}</strong> · Prepared by: <strong>{wn.author}</strong> · Control Area: {wn.controlArea}
-                    </div>
-                    <div className="text-xs text-slate-500 dark:text-purple-300/75 mt-1">{wn.conclusion}</div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {wn.status === 'For independent review' && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {!isCleared && wn.status === 'For independent review' && (
+                        <button
+                          type="button"
+                          onClick={() => handleReviewAction(wn, 'For head review')}
+                          className="px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 border border-slate-300/90 dark:border-purple-300/25 text-slate-800 dark:text-purple-100 text-xs font-semibold rounded cursor-pointer"
+                        >
+                          Pass to Head Review
+                        </button>
+                      )}
+                      {!isCleared ? (
+                        <button
+                          type="button"
+                          onClick={() => handleReviewAction(wn, 'Cleared')}
+                          className="px-3.5 py-1.5 bg-[#542D84] hover:bg-[#412268] text-white text-xs font-semibold rounded cursor-pointer"
+                        >
+                          Approve &amp; clear note
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleReviewAction(wn, 'For head review', 'Reopened for supervisory review.')}
+                          className="px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 hover:bg-purple-50/70 border border-slate-300/90 dark:border-purple-300/25 text-slate-800 dark:text-purple-100 text-xs font-semibold rounded cursor-pointer"
+                        >
+                          Reopen for review
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => handleReviewAction(wn, 'For head review')}
-                        className="px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 border border-slate-300/90 dark:border-purple-300/25 text-slate-800 dark:text-purple-100 text-xs font-semibold rounded cursor-pointer"
+                        onClick={() => setSelectedNoteModal(wn)}
+                        className="px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 text-slate-800 dark:text-purple-100 text-xs font-semibold rounded cursor-pointer"
                       >
-                        Pass to Head Review
+                        Inspect &amp; comment
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => handleReviewAction(wn, 'Cleared')}
-                      className="px-3.5 py-1.5 bg-[#542D84] hover:bg-[#412268] text-white text-xs font-semibold rounded cursor-pointer"
-                    >
-                      Approve &amp; clear note
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedNoteModal(wn)}
-                      className="px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 text-slate-800 dark:text-purple-100 text-xs font-semibold rounded cursor-pointer"
-                    >
-                      Inspect &amp; comment
-                    </button>
+                    </div>
                   </div>
-                </div>
-              ))}
-              {pendingReviewNotes.length === 0 && (
+                );
+              })}
+              {displayedReviewNotes.length === 0 && (
                 <div className="py-6 text-center text-xs text-slate-500 dark:text-purple-300/75">
-                  All working notes in this engagement have been cleared.
+                  No working notes match this review filter yet.
                 </div>
               )}
             </div>
@@ -1577,12 +2087,29 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                       Action Owner (Unit Head)
                     </label>
-                    <input
-                      type="text"
+                    <select
                       value={planOwnerInput}
                       onChange={(e) => setPlanOwnerInput(e.target.value)}
-                      className="w-full px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded"
-                    />
+                      className="w-full px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded text-slate-900 dark:text-purple-50"
+                    >
+                      <option value="">Select action owner</option>
+                      {planOwnerInput && !assignableOwners.some((o) => o.label === planOwnerInput) && (
+                        <option value={planOwnerInput}>{planOwnerInput}</option>
+                      )}
+                      {assignableOwners.map((owner) => (
+                        <option key={`plan-owner-${owner.key}`} value={owner.label}>
+                          {owner.label}
+                        </option>
+                      ))}
+                    </select>
+                    {(() => {
+                      const info = lookupOwnerDetails(planOwnerInput);
+                      return info ? (
+                        <p className="text-[10.5px] text-slate-500 dark:text-purple-300/75 mt-1">
+                          {info.title}{info.email ? ` · ${info.email}` : ''}
+                        </p>
+                      ) : null;
+                    })()}
                   </div>
                   <div>
                     <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
@@ -1644,117 +2171,387 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             )}
           </div>
 
-          {/* Card 2: Auditee Inquiries & PBC Document Requests */}
-          <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
-            <h3 className="text-[17px] font-bold text-slate-900 dark:text-purple-50">
-              Auditee Inquiries &amp; PBC (Provided-by-Client) Requests ({inquiries.length})
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
-              Item-level scoped requests dispatched via Power Automate Outlook flow FLW-04.
-            </p>
-
-            <div className="mt-4 divide-y divide-slate-200/70 dark:divide-purple-300/10 text-xs">
-              {inquiries.map((inq) => (
-                <div
-                  key={inq.id}
-                  className="py-3 flex flex-wrap items-center justify-between gap-3"
+          {/* Card 2: Auditee Contacts & Persistent PBC Document Requests */}
+          <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <h3 className="text-[17px] font-bold text-slate-900 dark:text-purple-50">
+                  Auditee Contacts &amp; Document Requests (PBC · {(eng.documentRequests ?? []).length})
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
+                  Requests synchronize live with the auditee&apos;s My Audits collaboration portal.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <select
+                  aria-label="Add auditee contact"
+                  value={pbcAuditeePicker}
+                  onChange={(e) => setPbcAuditeePicker(e.target.value)}
+                  className="w-56 px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
                 >
-                  <div>
-                    <div className="font-bold text-slate-900 dark:text-purple-50">
-                      <span className="font-mono-tabular">{inq.ref}</span> · {inq.subject}
-                    </div>
-                    <div className="text-slate-500 dark:text-purple-300/75 mt-0.5">
-                      Assigned to: <strong>{inq.assignedTo}</strong> · Due {inq.dueDate}
-                    </div>
-                    {inq.responseSummary && (
-                      <div className="text-slate-700 dark:text-purple-200 mt-1 bg-white/55 dark:bg-white/[0.04] px-2.5 py-1 rounded border border-slate-200/85 dark:border-purple-300/15">
-                        Auditee response: {inq.responseSummary}
-                      </div>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`px-2.5 py-0.5 rounded-full font-semibold ${
-                        inq.status === 'Verified by IA'
-                          ? 'bg-[#DCEFE2] text-[#1E6339]'
-                          : inq.status === 'Responded'
-                          ? 'bg-[#DCE8FB] text-[#1D4ED8]'
-                          : 'bg-amber-100 text-amber-900 dark:text-amber-200'
-                      }`}
-                    >
-                      {inq.status}
-                    </span>
-                    {inq.status !== 'Verified by IA' && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setInquiries((prev) =>
-                            prev.map((item) =>
-                              item.id === inq.id
-                                ? {
-                                    ...item,
-                                    status:
-                                      item.status === 'Pending auditee'
-                                        ? 'Responded'
-                                        : 'Verified by IA',
-                                    responseSummary:
-                                      item.responseSummary ||
-                                      'Requested configuration artifact uploaded to SharePoint library.',
-                                  }
-                                : item
-                            )
-                          )
-                        }
-                        className="px-2.5 py-1 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 border border-slate-300/90 dark:border-purple-300/25 rounded font-semibold text-slate-800 dark:text-purple-100 cursor-pointer"
-                      >
-                        {inq.status === 'Pending auditee' ? 'Submit response' : 'Verify (IA)'}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
+                  <option value="">Add auditee contact…</option>
+                  {assignableOwners.map((o) => (
+                    <option key={`aud-pick-${o.key}`} value={o.label}>{o.label}</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={!pbcAuditeePicker}
+                  onClick={() => {
+                    if (!pbcAuditeePicker) return;
+                    const existing = eng.auditeeContacts ?? [];
+                    if (!existing.includes(pbcAuditeePicker)) {
+                      saveEngagementPatch(
+                        { auditeeContacts: [...existing, pbcAuditeePicker] },
+                        `Auditee contact added: ${pbcAuditeePicker}`
+                      );
+                    }
+                    setPbcAuditeePicker('');
+                  }}
+                  className="px-3 py-1.5 bg-[#492785] hover:bg-[#3b1f6b] text-white font-semibold rounded-md cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  Add contact
+                </button>
+              </div>
             </div>
 
-            <div className="mt-4 pt-3 border-t border-slate-200/85 dark:border-purple-300/15 flex flex-wrap items-center gap-2 text-xs">
+            {(eng.auditeeContacts ?? []).length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-slate-500 dark:text-purple-300/75 font-semibold">Scoped contacts:</span>
+                {(eng.auditeeContacts ?? []).map((contact) => (
+                  <span
+                    key={contact}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-purple-100/60 dark:bg-white/[0.08] text-slate-800 dark:text-purple-100 font-medium"
+                  >
+                    <span>{contact}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        saveEngagementPatch({
+                          auditeeContacts: (eng.auditeeContacts ?? []).filter((c) => c !== contact),
+                        })
+                      }
+                      className="text-slate-500 hover:text-rose-600 cursor-pointer font-bold"
+                    >
+                      ✕
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="divide-y divide-slate-200/70 dark:divide-purple-300/10 text-xs border-t border-slate-200/80 dark:border-purple-300/15">
+              {(eng.documentRequests ?? []).map((req, idx) => {
+                const msgVal = pbcMsgDrafts[req.id] ?? '';
+                const fileVal = pbcFileDrafts[req.id] ?? '';
+                const updateReq = (updater: (r: EngagementDocumentRequest) => EngagementDocumentRequest, logMsg?: string) => {
+                  const nextList = (eng.documentRequests ?? []).map((item) =>
+                    item.id === req.id ? updater(item) : item
+                  );
+                  saveEngagementPatch({ documentRequests: nextList }, logMsg);
+                };
+
+                return (
+                  <div key={req.id} className="py-3.5 space-y-2">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <div className="font-bold text-slate-900 dark:text-purple-50">
+                          <span className="font-mono-tabular">PBC-{String(idx + 1).padStart(2, '0')}</span> · {req.title}
+                        </div>
+                        <div className="text-slate-500 dark:text-purple-300/75 mt-0.5">
+                          {req.source || 'Fieldwork request'} · Requested by <strong>{req.requestedBy}</strong> · Due {req.dueDate}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full font-semibold ${
+                            req.status === 'Accepted'
+                              ? 'bg-[#DCEFE2] text-[#1E6339]'
+                              : req.status === 'Submitted'
+                              ? 'bg-[#DCE8FB] text-[#1D4ED8]'
+                              : req.status === 'Returned'
+                              ? 'bg-rose-100 text-[#B93829]'
+                              : req.status === 'Not applicable'
+                              ? 'bg-slate-200 text-slate-700'
+                              : 'bg-amber-100 text-amber-900 dark:text-amber-200'
+                          }`}
+                        >
+                          {req.status}
+                        </span>
+                        {req.status !== 'Accepted' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateReq((r) => ({ ...r, status: 'Accepted' }), `Accepted PBC request: ${req.title}`);
+                              notify(`Marked "${req.title}" Accepted.`);
+                            }}
+                            className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Accept
+                          </button>
+                        )}
+                        {req.status === 'Submitted' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateReq((r) => ({ ...r, status: 'Returned' }), `Returned PBC request: ${req.title}`);
+                              notify(`Returned "${req.title}" to auditee.`);
+                            }}
+                            className="px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Return
+                          </button>
+                        )}
+                        {req.status !== 'Not applicable' && req.status !== 'Accepted' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateReq((r) => ({ ...r, status: 'Not applicable' }), `Marked PBC N/A: ${req.title}`)
+                            }
+                            className="px-2.5 py-1 bg-white/75 dark:bg-white/10 border border-slate-300/80 dark:border-purple-300/20 rounded font-semibold text-slate-700 dark:text-purple-200 cursor-pointer whitespace-nowrap"
+                          >
+                            Mark N/A
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {req.fileIds.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {req.fileIds.map((fid) => {
+                          const fl = eng.files.find((f) => f.id === fid || f.name === fid);
+                          return (
+                            <span
+                              key={fid}
+                              className="px-2 py-0.5 rounded bg-purple-100/50 dark:bg-white/10 text-slate-700 dark:text-purple-200 font-mono-tabular"
+                            >
+                              {fl ? `${fl.name} (${fl.size})` : fid}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {req.messages.length > 0 && (
+                      <div className="space-y-1 bg-white/55 dark:bg-white/[0.04] p-2.5 rounded border border-slate-200/80 dark:border-purple-300/15">
+                        {req.messages.map((m) => (
+                          <div key={m.id} className="text-[11.5px] text-slate-700 dark:text-purple-200">
+                            <strong className="text-slate-900 dark:text-purple-50">{m.by}</strong>{' '}
+                            <span className="text-slate-400">({m.role} · {m.at}):</span> {m.text}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <input
+                        type="text"
+                        value={msgVal}
+                        onChange={(e) => setPbcMsgDrafts((prev) => ({ ...prev, [req.id]: e.target.value }))}
+                        placeholder="Add follow-up message or auditee response..."
+                        className="flex-1 min-w-[200px] px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/80 dark:bg-[#24193E]/80"
+                      />
+                      <input
+                        type="text"
+                        value={fileVal}
+                        onChange={(e) => setPbcFileDrafts((prev) => ({ ...prev, [req.id]: e.target.value }))}
+                        placeholder="Optional filename (e.g. Policy.pdf)"
+                        className="w-48 px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/80 dark:bg-[#24193E]/80"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const cleanMsg = sanitizeText(msgVal, 400);
+                          const cleanFile = sanitizeText(fileVal, 120);
+                          if (!cleanMsg && !cleanFile) return;
+                          const nowStr = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+                          let newFileObj: AuditFile | null = null;
+                          if (cleanFile) {
+                            const check = validateFileUpload(cleanFile, 240);
+                            if (!check.valid) {
+                              setSecurityBanner(check.error || 'Invalid file name.');
+                              return;
+                            }
+                            newFileObj = {
+                              id: `af-${Date.now().toString(36)}`,
+                              name: check.sanitizedName,
+                              folder: 'Working paper evidence',
+                              size: '240 KB',
+                              uploadedBy: currentUser.name,
+                              uploadedAt: nowStr,
+                            };
+                          }
+                          const nextList = (eng.documentRequests ?? []).map((item) => {
+                            if (item.id !== req.id) return item;
+                            return {
+                              ...item,
+                              status: newFileObj ? ('Submitted' as const) : item.status,
+                              fileIds: newFileObj ? [...item.fileIds, newFileObj.id] : item.fileIds,
+                              messages: cleanMsg
+                                ? [
+                                    ...item.messages,
+                                    {
+                                      id: `drm-${Date.now()}`,
+                                      at: nowStr,
+                                      by: currentUser.name,
+                                      role: currentUser.headerSubtitle || currentUser.roleTitle,
+                                      text: cleanMsg,
+                                    },
+                                  ]
+                                : item.messages,
+                            };
+                          });
+                          saveEngagementPatch(
+                            {
+                              documentRequests: nextList,
+                              files: newFileObj ? [newFileObj, ...eng.files] : eng.files,
+                            },
+                            `Updated PBC request "${req.title}"`
+                          );
+                          setPbcMsgDrafts((prev) => ({ ...prev, [req.id]: '' }));
+                          setPbcFileDrafts((prev) => ({ ...prev, [req.id]: '' }));
+                        }}
+                        className="px-3 py-1.5 bg-[#5A626A] hover:bg-slate-700 text-white font-semibold rounded cursor-pointer whitespace-nowrap"
+                      >
+                        Post response
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {(eng.documentRequests ?? []).length === 0 && (
+                <div className="py-5 text-center text-slate-500 dark:text-purple-300/75">
+                  No PBC document requests yet. Send the Pre-fieldwork DRL from the Cockpit or add a request below.
+                </div>
+              )}
+            </div>
+
+            <div className="pt-3 border-t border-slate-200/85 dark:border-purple-300/15 flex flex-wrap items-center gap-2 text-xs">
               <input
                 type="text"
-                value={newInquirySubject}
-                onChange={(e) => setNewInquirySubject(e.target.value)}
-                placeholder="New auditee inquiry or document request..."
-                className="flex-1 min-w-[220px] px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
+                value={pbcNewTitle}
+                onChange={(e) => setPbcNewTitle(e.target.value)}
+                placeholder="New PBC document request title..."
+                className="flex-1 min-w-[220px] px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/80 dark:bg-[#24193E]/80"
               />
               <input
-                type="text"
-                value={newInquiryAssignee}
-                onChange={(e) => setNewInquiryAssignee(e.target.value)}
-                placeholder="Assignee"
-                className="w-44 px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
+                type="date"
+                aria-label="PBC due date"
+                value={pbcNewDue}
+                onChange={(e) => setPbcNewDue(e.target.value)}
+                className="w-40 px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/80 dark:bg-[#24193E]/80"
               />
               <button
                 type="button"
                 onClick={() => {
-                  const cleanSub = sanitizeText(newInquirySubject, 200);
-                  if (!cleanSub) return;
-                  setInquiries((prev) => [
-                    ...prev,
-                    {
-                      id: `inq-${Date.now()}`,
-                      ref: `PBC-0${prev.length + 1}`,
-                      subject: cleanSub,
-                      assignedTo: sanitizeText(newInquiryAssignee, 80) || 'E. Navarro (IT)',
-                      dueDate: '12 Oct 2026',
-                      status: 'Pending auditee',
-                    },
-                  ]);
-                  setNewInquirySubject('');
-                  notify('Auditee inquiry dispatched via Outlook notification flow.');
+                  const cleanTitle = sanitizeText(pbcNewTitle, 200);
+                  if (!cleanTitle) return;
+                  const newReq: EngagementDocumentRequest = {
+                    id: `req-${eng.id}-${Date.now().toString(36)}`,
+                    title: cleanTitle,
+                    source: 'Ad-hoc fieldwork request',
+                    requestedAt: formatDateForDisplay(new Date().toISOString().slice(0, 10)),
+                    requestedBy: currentUser.name,
+                    dueDate: pbcNewDue ? formatDateForDisplay(pbcNewDue) : eng.endDate,
+                    status: 'Requested',
+                    fileIds: [],
+                    messages: [],
+                  };
+                  saveEngagementPatch(
+                    { documentRequests: [...(eng.documentRequests ?? []), newReq] },
+                    `Added PBC request: ${cleanTitle}`
+                  );
+                  setPbcNewTitle('');
+                  setPbcNewDue('');
+                  notify('PBC document request added and visible in Auditee My Audits portal.');
                 }}
-                className="px-3.5 py-2 bg-[#5A626A] hover:bg-slate-700 text-white font-semibold rounded-md cursor-pointer"
+                className="px-3.5 py-2 bg-[#492785] hover:bg-[#3b1f6b] text-white font-semibold rounded-md cursor-pointer whitespace-nowrap"
               >
-                Send inquiry
+                + Add PBC request
               </button>
             </div>
           </div>
+
+          {/* Card 3: Shared Working Notes Thread */}
+          {eng.workingNotes.some((w) => w.shared) && (
+            <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6 space-y-3 text-xs">
+              <h3 className="text-[16px] font-bold text-slate-900 dark:text-purple-50">
+                Shared Working Notes &amp; Auditee Discussion
+              </h3>
+              <div className="divide-y divide-slate-200/70 dark:divide-purple-300/10">
+                {eng.workingNotes
+                  .filter((w) => w.shared)
+                  .map((wn) => {
+                    const replyDraft = sharedReplyDrafts[wn.id] ?? '';
+                    const visibleComments = (wn.comments ?? []).filter(
+                      (c) => c.visibility !== 'Internal'
+                    );
+                    return (
+                      <div key={wn.id} className="py-3 space-y-2">
+                        <div className="font-bold text-slate-900 dark:text-purple-50">
+                          <span className="font-mono-tabular">{wn.ref}</span> · {wn.title}
+                        </div>
+                        <div className="text-slate-600 dark:text-purple-200/80">
+                          {wn.observations || wn.conclusion}
+                        </div>
+                        {visibleComments.length > 0 && (
+                          <div className="space-y-1 bg-white/55 dark:bg-white/[0.04] p-2.5 rounded border border-slate-200/80 dark:border-purple-300/15">
+                            {visibleComments.map((c) => (
+                              <div key={c.id}>
+                                <strong className="text-slate-900 dark:text-purple-50">{c.by}</strong>{' '}
+                                <span className="text-slate-400">({c.at}):</span> {c.text}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            value={replyDraft}
+                            onChange={(e) =>
+                              setSharedReplyDrafts((prev) => ({ ...prev, [wn.id]: e.target.value }))
+                            }
+                            placeholder="Post shared reply to auditee..."
+                            className="flex-1 px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/80 dark:bg-[#24193E]/80"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const clean = sanitizeText(replyDraft, 400);
+                              if (!clean) return;
+                              const nowStr = new Date().toLocaleDateString('en-GB', {
+                                day: 'numeric',
+                                month: 'short',
+                                year: 'numeric',
+                              });
+                              persistWorkingNote({
+                                ...wn,
+                                comments: [
+                                  ...(wn.comments ?? []),
+                                  {
+                                    id: `wnc-${Date.now()}`,
+                                    at: nowStr,
+                                    by: currentUser.name,
+                                    role: currentUser.headerSubtitle || currentUser.roleTitle,
+                                    text: clean,
+                                    visibility: 'Shared with auditee',
+                                  },
+                                ],
+                              });
+                              setSharedReplyDrafts((prev) => ({ ...prev, [wn.id]: '' }));
+                            }}
+                            className="px-3 py-1.5 bg-[#492785] text-white font-semibold rounded cursor-pointer whitespace-nowrap"
+                          >
+                            Reply
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1956,92 +2753,255 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             />
 
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  onUpdateReport?.(
-                    eng.id,
-                    'Submitted to Lead',
-                    sanitizeMultiline(execSummaryDraft || eng.executiveSummary, 1500),
-                    eng.reportRating ?? reportRatings[0]
-                  );
-                  notify(`${eng.reportRef} saved and submitted to Engagement Lead.`);
-                }}
-                className="px-3.5 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 border border-slate-300/90 dark:border-purple-300/25 rounded font-semibold text-slate-800 dark:text-purple-100 cursor-pointer"
-              >
-                Submit to engagement lead
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onUpdateReport?.(
-                    eng.id,
-                    'Approved by Lead',
-                    sanitizeMultiline(execSummaryDraft || eng.executiveSummary, 1500),
-                    eng.reportRating ?? reportRatings[0]
-                  );
-                  notify(`${eng.reportRef} approved by Engagement Lead (${eng.lead}).`);
-                }}
-                className="px-3.5 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 border border-slate-300/90 dark:border-purple-300/25 rounded font-semibold text-slate-800 dark:text-purple-100 cursor-pointer"
-              >
-                Approve as engagement lead
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (accessActive && !currentUser.canApproveCAE) {
-                    setSecurityBanner(
-                      'Segregation of Duties: Only Chief Audit Executive (M. Santos) can grant final CAE report approval.'
-                    );
-                    return;
+              {(() => {
+                const validateReportFindingsGate = (): { ok: boolean; includedIds: string[] } => {
+                  const map = eng.reportWorkflow?.includedFindings ?? {};
+                  const includedIds: string[] = [];
+                  for (const f of eng.findings) {
+                    const entry = map[f.id] ?? { included: true };
+                    if (entry.included) {
+                      const linkedWn = eng.workingNotes.find((w) => w.ref === f.linkedNoteRef);
+                      if (linkedWn && linkedWn.status !== 'Cleared') {
+                        setSecurityBanner(
+                          `Workpaper Gate: ${f.ref} is linked to ${linkedWn.ref} (${linkedWn.status}). All workpapers for included findings must be Cleared before submission or approval.`
+                        );
+                        return { ok: false, includedIds: [] };
+                      }
+                      includedIds.push(f.id);
+                    } else {
+                      const reason = (exclusionDrafts[f.id] ?? entry.exclusionReason ?? '').trim();
+                      if (!reason) {
+                        setSecurityBanner(
+                          `Exclusion Rationale Required: Provide a justification for excluding ${f.ref} from the report.`
+                        );
+                        return { ok: false, includedIds: [] };
+                      }
+                    }
                   }
-                  onUpdateReport?.(
-                    eng.id,
-                    'Approved by CAE',
-                    sanitizeMultiline(execSummaryDraft || eng.executiveSummary, 1500),
-                    eng.reportRating ?? reportRatings[0]
-                  );
-                  notify(
-                    `${eng.reportRef} Final Audit Report approved by CAE (${currentUser.name}).`
-                  );
-                }}
-                className="px-4 py-1.5 bg-[#542D84] hover:bg-[#412268] text-white rounded font-semibold cursor-pointer"
-              >
-                Approve final report (CAE)
-              </button>
+                  return { ok: true, includedIds };
+                };
+
+                return (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSecurityBanner(null);
+                        const gate = validateReportFindingsGate();
+                        if (!gate.ok) return;
+                        onUpdateReport?.(
+                          eng.id,
+                          'Submitted to Lead',
+                          sanitizeMultiline(execSummaryDraft || eng.executiveSummary, 1500),
+                          eng.reportRating ?? reportRatings[0]
+                        );
+                        notify(`${eng.reportRef} saved and submitted to Engagement Lead.`);
+                      }}
+                      className="px-3.5 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 border border-slate-300/90 dark:border-purple-300/25 rounded font-semibold text-slate-800 dark:text-purple-100 cursor-pointer whitespace-nowrap"
+                    >
+                      Submit to engagement lead
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSecurityBanner(null);
+                        const gate = validateReportFindingsGate();
+                        if (!gate.ok) return;
+                        onUpdateReport?.(
+                          eng.id,
+                          'Approved by Lead',
+                          sanitizeMultiline(execSummaryDraft || eng.executiveSummary, 1500),
+                          eng.reportRating ?? reportRatings[0]
+                        );
+                        notify(`${eng.reportRef} approved by Engagement Lead (${eng.lead}).`);
+                      }}
+                      className="px-3.5 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 border border-slate-300/90 dark:border-purple-300/25 rounded font-semibold text-slate-800 dark:text-purple-100 cursor-pointer whitespace-nowrap"
+                    >
+                      Approve as engagement lead
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSecurityBanner(null);
+                        onUpdateReport?.(
+                          eng.id,
+                          eng.reportStatus === 'Approved by Lead' ? 'Returned by CAE' : 'Returned by lead',
+                          sanitizeMultiline(execSummaryDraft || eng.executiveSummary, 1500),
+                          eng.reportRating ?? reportRatings[0]
+                        );
+                        notify(`${eng.reportRef} returned for revisions.`);
+                      }}
+                      className="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 rounded font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      Return report
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSecurityBanner(null);
+                        if (accessActive && !currentUser.canApproveCAE) {
+                          setSecurityBanner(
+                            'Segregation of Duties: Only Chief Audit Executive can grant final CAE report approval.'
+                          );
+                          return;
+                        }
+                        const gate = validateReportFindingsGate();
+                        if (!gate.ok) return;
+                        const nowStr = formatDateForDisplay(new Date().toISOString().slice(0, 10));
+                        const hasFinalFile = eng.files.some(
+                          (f) => f.folder === 'Final report' && f.name.includes(eng.reportRef)
+                        );
+                        const finalReportFile: AuditFile | null = hasFinalFile
+                          ? null
+                          : {
+                              id: `af-rpt-${Date.now().toString(36)}`,
+                              name: `${eng.reportRef}_Final_Issued_Report.pdf`,
+                              folder: 'Final report',
+                              size: '1,180 KB',
+                              uploadedBy: currentUser.name,
+                              uploadedAt: nowStr,
+                            };
+                        const updatedMilestones = (eng.workflowMilestones ?? []).map((m) =>
+                          m.key === 'draft' || m.key === 'final' ? { ...m, done: true, doneAt: nowStr } : m
+                        );
+                        const updatedEng = saveEngagementPatch(
+                          {
+                            reportStatus: 'Approved by CAE',
+                            executiveSummary: sanitizeMultiline(execSummaryDraft || eng.executiveSummary, 1500),
+                            reportRating: eng.reportRating ?? reportRatings[0],
+                            workflowMilestones: updatedMilestones,
+                            files: finalReportFile ? [finalReportFile, ...eng.files] : eng.files,
+                            reportWorkflow: {
+                              ...(eng.reportWorkflow ?? { includedFindings: {} }),
+                              caeApprovedAt: nowStr,
+                              caeApprovedBy: currentUser.name,
+                              issuedFileId: finalReportFile?.id ?? eng.reportWorkflow?.issuedFileId,
+                            },
+                          },
+                          `${eng.reportRef} approved by CAE & released to Issues Register`,
+                          `${gate.includedIds.length} finding(s) included in final report`
+                        );
+                        onReleaseIssuesFromReport?.(updatedEng, gate.includedIds);
+                        notify(
+                          `${eng.reportRef} Final Audit Report approved by CAE (${currentUser.name}) & findings released to Issues.`
+                        );
+                      }}
+                      className="px-4 py-1.5 bg-[#542D84] hover:bg-[#412268] text-white rounded font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      Approve final report (CAE)
+                    </button>
+                  </>
+                );
+              })()}
             </div>
           </div>
 
-          {/* Annex A Table */}
+          {/* Annex A Table with Finding Inclusion & Rationale */}
           <div className="pt-3 border-t border-slate-200/85 dark:border-purple-300/15">
             <h4 className="text-xs font-bold text-slate-900 dark:text-purple-50 uppercase tracking-wider">
-              Annex A — Summary of Audit Findings &amp; Management Action Plans ({eng.findings.length})
+              Annex A — Report Findings Scope &amp; Management Action Plans ({eng.findings.length})
             </h4>
+            <p className="text-[11px] text-slate-500 dark:text-purple-300/75 mt-0.5">
+              Select which findings to include in the Final Report. Excluded findings require an explanation; included findings require Cleared workpapers.
+            </p>
             <div className="mt-2 overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-slate-200/85 dark:border-purple-300/15 text-slate-500 dark:text-purple-300/75">
-                    <th className="py-2 pr-3">REF</th>
+                    <th className="py-2 pr-3">INCLUDE</th>
+                    <th className="py-2 px-3">REF</th>
                     <th className="py-2 px-3">OBSERVATION</th>
-                    <th className="py-2 px-3">SEVERITY</th>
+                    <th className="py-2 px-3">WORKPAPER</th>
                     <th className="py-2 px-3">OWNER &amp; TARGET</th>
                     <th className="py-2 pl-3">STATUS</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200/70 dark:divide-purple-300/10">
-                  {eng.findings.map((f) => (
-                    <tr key={f.id}>
-                      <td className="py-2.5 pr-3 font-mono-tabular font-semibold">
-                        {f.ref}
-                      </td>
-                      <td className="py-2.5 px-3 font-medium text-slate-900 dark:text-purple-50">{f.title}</td>
-                      <td className="py-2.5 px-3">{f.severity}</td>
-                      <td className="py-2.5 px-3 text-slate-600 dark:text-purple-200/80">
-                        {f.owner} · {f.targetDate}
-                      </td>
-                      <td className="py-2.5 pl-3 font-semibold text-[#492785] dark:text-purple-300">{f.status}</td>
-                    </tr>
-                  ))}
+                  {eng.findings.map((f) => {
+                    const wfMap = eng.reportWorkflow?.includedFindings ?? {};
+                    const entry = wfMap[f.id] ?? { included: true };
+                    const linkedWn = eng.workingNotes.find((w) => w.ref === f.linkedNoteRef);
+                    const exclVal = exclusionDrafts[f.id] ?? entry.exclusionReason ?? '';
+                    return (
+                      <tr key={f.id}>
+                        <td className="py-2.5 pr-3 align-top">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={entry.included}
+                              onChange={(e) => {
+                                const nextIncluded = e.target.checked;
+                                saveEngagementPatch({
+                                  reportWorkflow: {
+                                    ...(eng.reportWorkflow ?? { includedFindings: {} }),
+                                    includedFindings: {
+                                      ...wfMap,
+                                      [f.id]: {
+                                        included: nextIncluded,
+                                        exclusionReason: nextIncluded ? undefined : exclVal,
+                                      },
+                                    },
+                                  },
+                                });
+                              }}
+                              className="rounded border-slate-300 text-[#492785]"
+                            />
+                            <span>{entry.included ? 'Yes' : 'Excluded'}</span>
+                          </label>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono-tabular font-semibold align-top">
+                          {f.ref}
+                        </td>
+                        <td className="py-2.5 px-3 align-top">
+                          <div className="font-medium text-slate-900 dark:text-purple-50">{f.title}</div>
+                          <div className="text-[11px] text-slate-500">{f.severity}</div>
+                          {!entry.included && (
+                            <input
+                              type="text"
+                              value={exclVal}
+                              onChange={(e) =>
+                                setExclusionDrafts((prev) => ({ ...prev, [f.id]: e.target.value }))
+                              }
+                              onBlur={() => {
+                                saveEngagementPatch({
+                                  reportWorkflow: {
+                                    ...(eng.reportWorkflow ?? { includedFindings: {} }),
+                                    includedFindings: {
+                                      ...wfMap,
+                                      [f.id]: { included: false, exclusionReason: exclVal },
+                                    },
+                                  },
+                                });
+                              }}
+                              placeholder="Required exclusion rationale..."
+                              className="mt-1.5 w-full px-2 py-1 border border-amber-300 rounded bg-amber-50/70 text-[11px] text-slate-900"
+                            />
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 align-top">
+                          {linkedWn ? (
+                            <span
+                              className={`px-2 py-0.5 rounded font-semibold ${
+                                linkedWn.status === 'Cleared'
+                                  ? 'bg-[#DCEFE2] text-[#1E6339]'
+                                  : 'bg-amber-100 text-amber-900'
+                              }`}
+                            >
+                              {linkedWn.ref}: {linkedWn.status}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">{f.linkedNoteRef || '—'}</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-600 dark:text-purple-200/80 align-top">
+                          {f.owner} · {f.targetDate}
+                        </td>
+                        <td className="py-2.5 pl-3 font-semibold text-[#492785] dark:text-purple-300 align-top">
+                          {f.status}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -2071,8 +3031,8 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
           </div>
 
           <div className="divide-y divide-slate-200/70 dark:divide-purple-300/10 border-t border-slate-200/85 dark:border-purple-300/15">
-            {filteredTrail.map((log) => (
-              <div key={log.id} className="py-3 flex items-start justify-between gap-4">
+            {filteredTrail.map((log, idx) => (
+              <div key={`${log.id}-${idx}`} className="py-3 flex items-start justify-between gap-4">
                 <div>
                   <div className="text-xs font-mono-tabular text-slate-500 dark:text-purple-300/75">
                     {log.timestamp} · <strong className="text-slate-700 dark:text-purple-200">{log.actor}</strong>
@@ -2093,11 +3053,11 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
         </div>
       )}
 
-      {/* Modal: Open Working Note for Review */}
+      {/* Modal: Open Working Note for Review, Versioning & Comments */}
       {selectedNoteModal && (
         <ModalPortal>
         <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 z-[70]">
-          <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-lg w-full p-5 space-y-3 text-xs max-h-[90vh] overflow-y-auto">
+          <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-2xl w-full p-5 space-y-3.5 text-xs max-h-[90vh] overflow-y-auto">
             <div className="flex items-start justify-between gap-2">
               <div>
                 <span className="font-mono-tabular font-bold text-slate-500 dark:text-purple-300/75">
@@ -2110,35 +3070,226 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                   Prepared by {selectedNoteModal.author} · Updated {selectedNoteModal.updatedAt}
                 </div>
               </div>
-              <span className="px-2.5 py-0.5 rounded-full bg-purple-100/55 dark:bg-white/[0.08] text-slate-800 dark:text-purple-100 font-semibold">
-                {selectedNoteModal.status}
-              </span>
-            </div>
-
-            <div className="p-3 bg-white/55 dark:bg-white/[0.04] rounded border border-slate-200/85 dark:border-purple-300/15 space-y-2">
-              <div>
-                <strong className="text-slate-900 dark:text-purple-50">Testing Procedure:</strong>
-                <p className="text-slate-700 dark:text-purple-200 mt-0.5">
-                  {selectedNoteModal.testingProcedure}
-                </p>
-              </div>
-              <div>
-                <strong className="text-slate-900 dark:text-purple-50">Audit Conclusion:</strong>
-                <p className="text-slate-700 dark:text-purple-200 mt-0.5">{selectedNoteModal.conclusion}</p>
+              <div className="flex items-center gap-1.5">
+                {selectedNoteModal.shared && (
+                  <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-900 font-semibold">
+                    Shared
+                  </span>
+                )}
+                <span className="px-2.5 py-0.5 rounded-full bg-purple-100/55 dark:bg-white/[0.08] text-slate-800 dark:text-purple-100 font-semibold">
+                  {selectedNoteModal.status}
+                </span>
               </div>
             </div>
 
-            <div>
-              <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                Reviewer Note / Sign-off Remarks ({currentUser.name})
-              </label>
-              <textarea
-                rows={2}
-                value={reviewComment}
-                onChange={(e) => setReviewComment(e.target.value)}
-                placeholder="Add supervisory review note..."
-                className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
-              />
+            {editingNoteInModal ? (
+              <div className="p-3.5 bg-white/60 dark:bg-white/[0.04] rounded-md border border-slate-200/85 dark:border-purple-300/15 space-y-2.5">
+                <div>
+                  <label className="block font-semibold mb-1">Testing Procedure</label>
+                  <textarea
+                    rows={2}
+                    value={editNoteProc}
+                    onChange={(e) => setEditNoteProc(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Observations</label>
+                  <textarea
+                    rows={2}
+                    value={editNoteObs}
+                    onChange={(e) => setEditNoteObs(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Conclusion</label>
+                  <select
+                    value={editNoteConc}
+                    onChange={(e) => setEditNoteConc(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                  >
+                    <option value="Not concluded">Not concluded</option>
+                    <option value="Satisfactory">Satisfactory</option>
+                    <option value="Exception noted">Exception noted</option>
+                  </select>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingNoteInModal(false)}
+                    className="px-3 py-1 border border-slate-300/90 rounded font-semibold cursor-pointer"
+                  >
+                    Cancel edit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nowStr = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+                      const versions: WorkingNoteVersion[] = [
+                        ...(selectedNoteModal.versions ?? []),
+                        {
+                          version: (selectedNoteModal.versions?.length ?? 0) + 1,
+                          at: nowStr,
+                          by: currentUser.name,
+                          action: 'Revised & submitted for head review',
+                          procedure: editNoteProc,
+                          observations: editNoteObs,
+                          conclusion: editNoteConc,
+                          status: 'For head review',
+                          hasException: editNoteConc === 'Exception noted',
+                        },
+                      ];
+                      persistWorkingNote({
+                        ...selectedNoteModal,
+                        testingProcedure: sanitizeMultiline(editNoteProc, 1000),
+                        observations: sanitizeMultiline(editNoteObs, 1000),
+                        conclusion: editNoteConc,
+                        hasException: editNoteConc === 'Exception noted',
+                        status: 'For head review',
+                        updatedAt: nowStr,
+                        versions,
+                      });
+                      setEditingNoteInModal(false);
+                      notify(`${selectedNoteModal.ref} revised & submitted for head review.`);
+                    }}
+                    className="px-3 py-1 bg-[#492785] text-white rounded font-semibold cursor-pointer"
+                  >
+                    Save &amp; submit to head review
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="p-3 bg-white/55 dark:bg-white/[0.04] rounded border border-slate-200/85 dark:border-purple-300/15 space-y-2">
+                <div>
+                  <strong className="text-slate-900 dark:text-purple-50">Testing Procedure:</strong>
+                  <p className="text-slate-700 dark:text-purple-200 mt-0.5">
+                    {selectedNoteModal.testingProcedure}
+                  </p>
+                </div>
+                {selectedNoteModal.observations && (
+                  <div>
+                    <strong className="text-slate-900 dark:text-purple-50">Observations:</strong>
+                    <p className="text-slate-700 dark:text-purple-200 mt-0.5">
+                      {selectedNoteModal.observations}
+                    </p>
+                  </div>
+                )}
+                <div>
+                  <strong className="text-slate-900 dark:text-purple-50">Audit Conclusion:</strong>
+                  <p className="text-slate-700 dark:text-purple-200 mt-0.5">{selectedNoteModal.conclusion}</p>
+                </div>
+                {(selectedNoteModal.status === 'Draft' || selectedNoteModal.status.startsWith('Returned')) && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditNoteProc(selectedNoteModal.testingProcedure);
+                        setEditNoteObs(selectedNoteModal.observations || '');
+                        setEditNoteConc(selectedNoteModal.conclusion || 'Not concluded');
+                        setEditingNoteInModal(true);
+                      }}
+                      className="text-[11px] font-semibold text-[#492785] dark:text-purple-300 hover:underline cursor-pointer"
+                    >
+                      Edit workpaper content &amp; save version →
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Version History Toggle */}
+            {(selectedNoteModal.versions?.length ?? 0) > 0 && (
+              <div className="border border-slate-200/80 dark:border-purple-300/15 rounded-md p-2.5 bg-white/40 dark:bg-white/[0.02]">
+                <button
+                  type="button"
+                  onClick={() => setShowNoteVersions((v) => !v)}
+                  className="font-semibold text-[#492785] dark:text-purple-300 cursor-pointer"
+                >
+                  {showNoteVersions ? 'Hide' : 'Show'} Version History ({selectedNoteModal.versions!.length})
+                </button>
+                {showNoteVersions && (
+                  <div className="mt-2 divide-y divide-slate-200/70 dark:divide-purple-300/10 max-h-36 overflow-y-auto">
+                    {[...selectedNoteModal.versions!].reverse().map((ver) => (
+                      <div key={ver.version} className="py-1.5 text-[11px]">
+                        <div className="font-semibold text-slate-900 dark:text-purple-50">
+                          v{ver.version} · {ver.action} ({ver.status}) — {ver.by} ({ver.at})
+                        </div>
+                        <div className="text-slate-500 dark:text-purple-300/75 truncate">
+                          Conclusion: {ver.conclusion}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Comment Thread */}
+            {(selectedNoteModal.comments?.length ?? 0) > 0 && (
+              <div className="space-y-1.5 max-h-32 overflow-y-auto bg-white/50 dark:bg-white/[0.03] p-2.5 rounded border border-slate-200/80 dark:border-purple-300/15">
+                <div className="font-semibold text-slate-700 dark:text-purple-200">Discussion &amp; Review Thread</div>
+                {selectedNoteModal.comments!.map((c) => (
+                  <div key={c.id} className="text-[11px] text-slate-700 dark:text-purple-200">
+                    <strong className="text-slate-900 dark:text-purple-50">{c.by}</strong>{' '}
+                    <span className="text-slate-400">({c.at} · {c.visibility || 'Internal'}):</span> {c.text}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="font-semibold text-slate-700 dark:text-purple-200">
+                  Comment / Review Remarks ({currentUser.name})
+                </label>
+                <select
+                  aria-label="Comment visibility"
+                  value={noteCommentVisibility}
+                  onChange={(e) => setNoteCommentVisibility(e.target.value as 'Internal' | 'Shared with auditee')}
+                  className="px-2 py-0.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 text-[11px]"
+                >
+                  <option value="Internal">Internal IA only</option>
+                  <option value="Shared with auditee">Shared with auditee</option>
+                </select>
+              </div>
+              <div className="flex gap-2">
+                <textarea
+                  rows={2}
+                  value={reviewComment}
+                  onChange={(e) => setReviewComment(e.target.value)}
+                  placeholder="Add supervisory review note or comment..."
+                  className="flex-1 px-3 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
+                />
+                <button
+                  type="button"
+                  disabled={!reviewComment.trim()}
+                  onClick={() => {
+                    const clean = sanitizeMultiline(reviewComment, 800);
+                    if (!clean) return;
+                    const nowStr = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+                    persistWorkingNote({
+                      ...selectedNoteModal,
+                      comments: [
+                        ...(selectedNoteModal.comments ?? []),
+                        {
+                          id: `wnc-${Date.now()}`,
+                          at: nowStr,
+                          by: currentUser.name,
+                          role: currentUser.headerSubtitle || currentUser.roleTitle,
+                          text: clean,
+                          visibility: noteCommentVisibility,
+                        },
+                      ],
+                    });
+                    setReviewComment('');
+                    notify('Comment added.');
+                  }}
+                  className="px-3 py-1.5 bg-slate-700 hover:bg-slate-800 text-white rounded-md font-semibold cursor-pointer self-end disabled:opacity-50 whitespace-nowrap"
+                >
+                  Post note
+                </button>
+              </div>
             </div>
 
             <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-200/60 dark:border-purple-300/10">
@@ -2149,28 +3300,71 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
               >
                 Close
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  handleReviewAction(selectedNoteModal, 'Returned', reviewComment);
-                  setReviewComment('');
-                  setSelectedNoteModal(null);
-                }}
-                className="px-3.5 py-1.5 border border-amber-300 bg-amber-50/90 dark:bg-amber-500/15 text-amber-900 dark:text-amber-200 rounded-md font-semibold cursor-pointer"
-              >
-                Return with comments
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  handleReviewAction(selectedNoteModal, 'Cleared', reviewComment);
-                  setReviewComment('');
-                  setSelectedNoteModal(null);
-                }}
-                className="px-4 py-1.5 bg-[#542D84] hover:bg-[#412268] text-white rounded-md font-semibold cursor-pointer"
-              >
-                Approve &amp; Clear ({currentUser.name})
-              </button>
+              {(selectedNoteModal.status === 'Draft' || selectedNoteModal.status.startsWith('Returned')) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleReviewAction(selectedNoteModal, 'For head review', reviewComment);
+                    setReviewComment('');
+                    setSelectedNoteModal(null);
+                  }}
+                  className="px-3.5 py-1.5 bg-[#492785] hover:bg-[#3b1f6b] text-white rounded-md font-semibold cursor-pointer"
+                >
+                  Submit for head review
+                </button>
+              )}
+              {selectedNoteModal.status === 'For head review' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleReviewAction(selectedNoteModal, 'Returned by head', reviewComment);
+                      setReviewComment('');
+                      setSelectedNoteModal(null);
+                    }}
+                    className="px-3.5 py-1.5 border border-amber-300 bg-amber-50/90 dark:bg-amber-500/15 text-amber-900 dark:text-amber-200 rounded-md font-semibold cursor-pointer"
+                  >
+                    Return to author
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleReviewAction(selectedNoteModal, 'For independent review', reviewComment);
+                      setReviewComment('');
+                      setSelectedNoteModal(null);
+                    }}
+                    className="px-3.5 py-1.5 bg-[#1D4ED8] hover:bg-blue-800 text-white rounded-md font-semibold cursor-pointer"
+                  >
+                    Approve → Independent review
+                  </button>
+                </>
+              )}
+              {selectedNoteModal.status === 'For independent review' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleReviewAction(selectedNoteModal, 'Returned by reviewer', reviewComment);
+                    setReviewComment('');
+                    setSelectedNoteModal(null);
+                  }}
+                  className="px-3.5 py-1.5 border border-amber-300 bg-amber-50/90 dark:bg-amber-500/15 text-amber-900 dark:text-amber-200 rounded-md font-semibold cursor-pointer"
+                >
+                  Return to head
+                </button>
+              )}
+              {selectedNoteModal.status !== 'Cleared' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleReviewAction(selectedNoteModal, 'Cleared', reviewComment);
+                    setReviewComment('');
+                    setSelectedNoteModal(null);
+                  }}
+                  className="px-4 py-1.5 bg-[#542D84] hover:bg-[#412268] text-white rounded-md font-semibold cursor-pointer"
+                >
+                  Approve &amp; Clear ({currentUser.name})
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -2454,14 +3648,29 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                   <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                     Action Owner *
                   </label>
-                  <input
-                    type="text"
-                    maxLength={100}
+                  <select
                     value={fndOwner}
                     onChange={(e) => setFndOwner(e.target.value)}
-                    placeholder="e.g. E. Navarro (IT)"
                     className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
-                  />
+                  >
+                    <option value="">Select action owner</option>
+                    {fndOwner && !assignableOwners.some((o) => o.label === fndOwner) && (
+                      <option value={fndOwner}>{fndOwner}</option>
+                    )}
+                    {assignableOwners.map((owner) => (
+                      <option key={`fnd-owner-${owner.key}`} value={owner.label}>
+                        {owner.label}
+                      </option>
+                    ))}
+                  </select>
+                  {(() => {
+                    const info = lookupOwnerDetails(fndOwner);
+                    return info ? (
+                      <p className="text-[10.5px] text-slate-500 dark:text-purple-300/75 mt-1">
+                        {info.title} · {info.unit}{info.email ? ` · ${info.email}` : ''}
+                      </p>
+                    ) : null;
+                  })()}
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
@@ -2502,143 +3711,746 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
         </SectionedModalForm>
       )}
 
-      {/* Modal: Engagement Cockpit & 9-Milestone Timeline Process Flow */}
-      {showCockpitModal && (
-        <ModalPortal>
-        <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 z-[70]">
-          <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-2xl w-full p-6 space-y-4 text-xs max-h-[88vh] overflow-y-auto">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <div className="font-mono-tabular font-bold text-[#542D84] dark:text-purple-300">
-                  ENGAGEMENT COCKPIT · {eng.ref}
-                </div>
-                <h3 className="text-lg font-bold text-slate-900 dark:text-purple-50 mt-0.5">
-                  {eng.title}
-                </h3>
-                <p className="text-slate-600 dark:text-purple-200/80 mt-0.5">
-                  Lifecycle Stage: <strong>Stage 0{eng.lifecycleStage}</strong> · Budget:{' '}
-                  <strong>{eng.budgetedHours} hrs</strong> · Risk Score:{' '}
-                  <strong>
-                    {eng.likelihood}×{eng.impact}={eng.riskScore} ({eng.riskLevel})
-                  </strong>
-                </p>
-              </div>
-              <span className="px-2.5 py-1 rounded-full bg-[#E4DDF8] dark:bg-purple-500/25 text-[#492785] dark:text-purple-300 font-semibold">
-                {completedTimelineCount}/{totalTimelineCount} milestones ready
-              </span>
-            </div>
+      {/* Modal: Engagement Cockpit (4-Tab Readiness, Team, Milestones/Reschedule, Pre-fieldwork Docs) */}
+      {showCockpitModal && (() => {
+        const engagementStages = LIFECYCLE_STAGES.filter((s) => s.id <= 6);
+        const currentStageMeta = LIFECYCLE_STAGES.find((s) => s.id === eng.lifecycleStage) ?? LIFECYCLE_STAGES[1];
+        const stageActions: Record<number, { subTab: EngagementSubTabId; tabLabel: string }> = {
+          1: { subTab: 'dashboard', tabLabel: 'Dashboard & scope' },
+          2: { subTab: 'working-notes', tabLabel: 'Working notes & files' },
+          3: { subTab: 'findings', tabLabel: 'Findings & report' },
+          4: { subTab: 'auditee', tabLabel: 'Auditee action plans' },
+          5: { subTab: 'audit-trail', tabLabel: 'Audit trail & Issues tab' },
+          6: { subTab: 'report', tabLabel: 'Final report & closure' },
+        };
+        const teamList = eng.teamMembers ?? [];
+        const milestonesList = eng.workflowMilestones ?? [];
+        const docsMap = eng.preFieldworkDocs!;
+        const auditorUsers = userProfiles.filter(
+          (u) => u.accountStatus !== 'Inactive' && u.accountStatus !== 'Deactivated' && !(u.headerSubtitle || '').toLowerCase().includes('auditee')
+        );
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3 bg-white/55 dark:bg-white/[0.04] rounded-md border border-slate-200/85 dark:border-purple-300/15">
-              <div>
-                <div className="text-[10.5px] text-slate-500 dark:text-purple-300/75 uppercase">Entity</div>
-                <div className="font-semibold text-slate-900 dark:text-purple-50 mt-0.5">{eng.entityName}</div>
-              </div>
-              <div>
-                <div className="text-[10.5px] text-slate-500 dark:text-purple-300/75 uppercase">Audit-in-Charge</div>
-                <div className="font-semibold text-slate-900 dark:text-purple-50 mt-0.5">{eng.lead}</div>
-              </div>
-              <div>
-                <div className="text-[10.5px] text-slate-500 dark:text-purple-300/75 uppercase">Head Reviewer</div>
-                <div className="font-semibold text-slate-900 dark:text-purple-50 mt-0.5">
-                  {eng.headReviewer}
-                </div>
-              </div>
-              <div>
-                <div className="text-[10.5px] text-slate-500 dark:text-purple-300/75 uppercase">Report Ref</div>
-                <div className="font-semibold text-slate-900 dark:text-purple-50 mt-0.5">
-                  {eng.reportRef} ({eng.reportStatus})
-                </div>
-              </div>
-            </div>
+        const updatePreDoc = (key: PreFieldworkDocKey, patch: Partial<typeof docsMap.NL>) => {
+          const cur = docsMap[key];
+          const nextStatus = (patch.status ?? cur.status) as PreFieldworkDocStatus;
+          const nextSigner = patch.signer !== undefined ? patch.signer : cur.signer;
+          const nextSentTo = patch.sentTo !== undefined ? patch.sentTo : cur.sentTo;
 
-            <div>
-              <h4 className="text-xs font-bold text-slate-900 dark:text-purple-50 uppercase tracking-wider">
-                9-Milestone Engagement Process Flow
-              </h4>
-              <div className="mt-2 divide-y divide-slate-200/70 dark:divide-purple-300/10 border border-slate-200/85 dark:border-purple-300/15 rounded-md">
-                {eng.timelineActivities.map((act, idx) => (
-                  <div
-                    key={act.id}
-                    className="p-2.5 flex items-center justify-between gap-3 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <span className="font-mono-tabular font-bold text-slate-400 dark:text-purple-300/55 w-5">
-                        0{idx + 1}
-                      </span>
-                      <div>
-                        <div className="font-semibold text-slate-900 dark:text-purple-50">{act.name}</div>
-                        <div className="text-[11px] text-slate-500 dark:text-purple-300/75">
-                          Stage 0{act.stageId} · {act.roleResponsible} · Due {act.dueDate}
-                        </div>
-                      </div>
+          if (key === 'NL' && nextStatus === 'Sent') {
+            if (!nextSigner?.trim() || !(nextSentTo?.trim() || eng.addresseeName?.trim())) {
+              setSecurityBanner('Notification letter requires both a Signer and Addressee before marking Sent.');
+              return;
+            }
+          }
+          setSecurityBanner(null);
+          const todayStr = formatDateForDisplay(new Date().toISOString().slice(0, 10));
+          const updatedDoc = {
+            ...cur,
+            ...patch,
+            signedAt: (nextStatus === 'Signed' || nextStatus === 'Sent') ? cur.signedAt || todayStr : cur.signedAt,
+            sentAt: nextStatus === 'Sent' ? cur.sentAt || todayStr : cur.sentAt,
+          };
+          const nextDocs = { ...docsMap, [key]: updatedDoc };
+          let nextMilestones = milestonesList;
+          if (key === 'NL' && nextStatus === 'Sent') {
+            nextMilestones = milestonesList.map((m) =>
+              m.key === 'notify' ? { ...m, done: true, doneAt: todayStr } : m
+            );
+          }
+          let nextRequests = eng.documentRequests ?? [];
+          if (key === 'DRL' && nextStatus === 'Sent' && nextRequests.length === 0) {
+            nextRequests = buildDefaultDocumentRequests(eng, nextDocs);
+          }
+          saveEngagementPatch(
+            {
+              preFieldworkDocs: nextDocs,
+              workflowMilestones: nextMilestones,
+              documentRequests: nextRequests,
+            },
+            `${cur.label} (${key}) updated to ${nextStatus}`
+          );
+        };
+
+        return (
+          <ModalPortal>
+            <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 z-[70]">
+              <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-4xl w-full p-6 space-y-4 text-xs max-h-[90vh] overflow-y-auto">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="font-mono-tabular font-bold text-[#542D84] dark:text-purple-300">
+                      ENGAGEMENT COCKPIT · {eng.ref} · {eng.status.toUpperCase()}
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                          act.status === 'Completed'
-                            ? 'bg-emerald-100 text-emerald-900 dark:text-emerald-100'
-                            : act.status === 'Past due'
-                            ? 'bg-rose-100 text-[#B93829]'
-                            : 'bg-purple-100/55 dark:bg-white/[0.08] text-slate-700 dark:text-purple-200'
-                        }`}
-                      >
-                        {act.status}
-                      </span>
-                      {act.status !== 'Completed' && (
-                        <button
-                          type="button"
-                          onClick={() => onCompleteActivity(eng.id, act.id)}
-                          className="px-2.5 py-1 bg-[#542D84] text-white rounded text-[11px] font-semibold cursor-pointer"
-                        >
-                          Complete
-                        </button>
-                      )}
+                    <h3 className="text-lg font-bold text-slate-900 dark:text-purple-50 mt-0.5">
+                      {eng.title}
+                    </h3>
+                    <p className="text-slate-600 dark:text-purple-200/80 mt-0.5">
+                      Stage 0{eng.lifecycleStage}: <strong>{currentStageMeta.title}</strong> · Budget:{' '}
+                      <strong className="tabular-nums">{eng.budgetedHours} hrs</strong> · Risk:{' '}
+                      <strong className="tabular-nums">
+                        {eng.likelihood}×{eng.impact}={eng.riskScore} ({eng.riskLevel})
+                      </strong>
+                    </p>
+                  </div>
+                  <div className="text-right font-mono-tabular">
+                    <div className="text-sm font-bold text-[#492785] dark:text-purple-200">
+                      {readiness.ratio}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-purple-300/75">
+                      {completedTimelineCount}/{totalTimelineCount} milestones
                     </div>
                   </div>
-                ))}
-              </div>
-            </div>
+                </div>
 
-            {onAdvanceEngagementStage && (
-              <div className="p-3 bg-[#F3F0F9] dark:bg-purple-500/10 rounded-md border border-[#542D84]/20 dark:border-purple-300/20 flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-slate-800 dark:text-purple-100">
-                  Advance Engagement Lifecycle Stage Gate:
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {([1, 2, 3, 4, 5, 6] as LifecycleStageId[]).map((stId) => (
+                {/* 4-Tab Bar */}
+                <div className="flex flex-wrap items-center gap-1 border-b border-slate-200/85 dark:border-purple-300/15 pb-2">
+                  {([
+                    { id: 'details', label: `1. Details & Readiness (${readiness.doneCount}/9)` },
+                    { id: 'team', label: `2. Team & Independence (${teamList.length})` },
+                    { id: 'milestones', label: `3. Milestones & Reschedule (${completedTimelineCount}/${totalTimelineCount})` },
+                    { id: 'docs', label: '4. Pre-fieldwork Docs (NL/TA/TL/DRL)' },
+                  ] as const).map((t) => (
                     <button
-                      key={stId}
+                      key={t.id}
                       type="button"
-                      onClick={() => {
-                        onAdvanceEngagementStage(stId);
-                        notify(`Engagement advanced to Stage 0${stId}.`);
-                      }}
-                      className={`px-2.5 py-1 rounded text-[11px] font-semibold cursor-pointer ${
-                        eng.lifecycleStage === stId
-                          ? 'bg-[#542D84] text-white'
-                          : 'bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 text-slate-700 dark:text-purple-200 hover:bg-purple-50/70 dark:hover:bg-white/10'
+                      onClick={() => setCockpitTab(t.id)}
+                      className={`px-3 py-1.5 rounded-md font-semibold cursor-pointer whitespace-nowrap ${
+                        cockpitTab === t.id
+                          ? 'bg-[#492785] text-white'
+                          : 'bg-white/70 dark:bg-white/[0.06] text-slate-700 dark:text-purple-200 hover:bg-purple-50'
                       }`}
                     >
-                      Stage 0{stId}
+                      {t.label}
                     </button>
                   ))}
                 </div>
-              </div>
-            )}
 
-            <div className="flex justify-end pt-2 border-t border-slate-200/60 dark:border-purple-300/10">
-              <button
-                type="button"
-                onClick={() => setShowCockpitModal(false)}
-                className="px-4 py-1.5 bg-[#492785] hover:bg-[#3b1f6b] text-white font-semibold rounded-md cursor-pointer"
-              >
-                Close cockpit
-              </button>
+                {/* TAB 1: DETAILS & 9 READINESS CHECKS + 6-STAGE ROADMAP */}
+                {cockpitTab === 'details' && (
+                  <div className="space-y-4">
+                    <div>
+                      <h4 className="font-bold text-slate-900 dark:text-purple-50 uppercase tracking-wider mb-2">
+                        9 Pre-Fieldwork Readiness Checks
+                      </h4>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        {readiness.checks.map((chk) => (
+                          <div
+                            key={chk.id}
+                            className={`p-2.5 rounded-md border ${
+                              chk.done
+                                ? 'bg-emerald-50/75 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/25'
+                                : 'bg-amber-50/70 dark:bg-amber-500/10 border-amber-200 dark:border-amber-400/25'
+                            }`}
+                          >
+                            <div className="font-semibold text-slate-900 dark:text-purple-50">
+                              {chk.done ? '✓ ' : '○ '}
+                              {chk.label}
+                            </div>
+                            {!chk.done && (
+                              <div className="text-[11px] text-amber-800 dark:text-amber-200 mt-0.5">{chk.hint}</div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 rounded-lg border border-slate-200/85 dark:border-purple-300/15 bg-white/60 dark:bg-white/[0.03] space-y-3">
+                      <div className="font-bold text-slate-900 dark:text-purple-50 uppercase tracking-wider">
+                        Scope, Criteria &amp; Addressee Details
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block font-semibold mb-1">Objectives</label>
+                          <textarea
+                            rows={2}
+                            value={objectivesDraft}
+                            onChange={(e) => setObjectivesDraft(e.target.value)}
+                            className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/85 dark:bg-[#24193E]/85"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold mb-1">Scope</label>
+                          <textarea
+                            rows={2}
+                            value={scopeDraft}
+                            onChange={(e) => setScopeDraft(e.target.value)}
+                            className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/85 dark:bg-[#24193E]/85"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold mb-1">Criteria</label>
+                          <input
+                            type="text"
+                            value={criteriaDraft}
+                            onChange={(e) => setCriteriaDraft(e.target.value)}
+                            className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/85 dark:bg-[#24193E]/85"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold mb-1">Copy Furnished</label>
+                          <input
+                            type="text"
+                            value={copyFurnishedDraft}
+                            onChange={(e) => setCopyFurnishedDraft(e.target.value)}
+                            className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/85 dark:bg-[#24193E]/85"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold mb-1">Notification Addressee</label>
+                          <select
+                            value={addresseeNameDraft}
+                            onChange={(e) => {
+                              const picked = e.target.value;
+                              setAddresseeNameDraft(picked);
+                              const match = assignableOwners.find((o) => o.head === picked || o.label === picked);
+                              if (match) {
+                                setAddresseeTitleDraft(match.title);
+                              }
+                            }}
+                            className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/85 dark:bg-[#24193E]/85"
+                          >
+                            <option value="">Select addressee...</option>
+                            {addresseeNameDraft && !assignableOwners.some((o) => o.head === addresseeNameDraft) && (
+                              <option value={addresseeNameDraft}>{addresseeNameDraft}</option>
+                            )}
+                            {assignableOwners.map((o) => (
+                              <option key={`addr-${o.key}`} value={o.head}>
+                                {o.head} ({o.unit})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block font-semibold mb-1">Addressee Title</label>
+                          <input
+                            type="text"
+                            value={addresseeTitleDraft}
+                            onChange={(e) => setAddresseeTitleDraft(e.target.value)}
+                            className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/85 dark:bg-[#24193E]/85"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            saveEngagementPatch(
+                              {
+                                objectives: objectivesDraft,
+                                scope: scopeDraft,
+                                criteria: criteriaDraft,
+                                addresseeName: addresseeNameDraft,
+                                addresseeTitle: addresseeTitleDraft,
+                                copyFurnished: copyFurnishedDraft,
+                              },
+                              'Engagement scope & addressee details updated'
+                            );
+                            notify('Engagement details saved and readiness checks recalculated.');
+                          }}
+                          className="px-3.5 py-1.5 bg-[#492785] hover:bg-[#3b1f6b] text-white font-semibold rounded cursor-pointer"
+                        >
+                          Save details
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="divide-y divide-slate-200/75 dark:divide-purple-300/15 border border-slate-200/85 dark:border-purple-300/15 rounded-lg bg-white/60 dark:bg-white/[0.02]">
+                      {engagementStages.map((stage) => {
+                        const isCurrent = eng.lifecycleStage === stage.id;
+                        const isDone = eng.lifecycleStage > stage.id;
+                        const actionMeta = stageActions[stage.id];
+                        return (
+                          <div key={stage.id} className={`p-2.5 flex flex-wrap items-center justify-between gap-2 ${isCurrent ? 'bg-purple-50/75 dark:bg-purple-500/15' : ''}`}>
+                            <div className="flex items-center gap-2.5">
+                              <span className={`w-6 h-6 rounded font-mono-tabular font-bold text-[11px] flex items-center justify-center ${isCurrent ? 'bg-[#492785] text-white' : isDone ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}`}>
+                                {stage.code}
+                              </span>
+                              <div>
+                                <span className="font-bold text-slate-900 dark:text-purple-50">
+                                  Stage {stage.code}: {stage.title}
+                                </span>
+                                <span className="text-[11px] text-slate-500 ml-2">{stage.subtitle}</span>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              {actionMeta && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onSelectSubTab(actionMeta.subTab);
+                                    setShowCockpitModal(false);
+                                  }}
+                                  className="px-2.5 py-1 bg-white/90 dark:bg-white/10 border border-slate-300/90 dark:border-purple-300/25 rounded text-[11px] font-semibold cursor-pointer"
+                                >
+                                  Open {actionMeta.tabLabel}
+                                </button>
+                              )}
+                              {onAdvanceEngagementStage && !isCurrent && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onAdvanceEngagementStage(stage.id);
+                                    notify(`Engagement moved to Stage ${stage.code}.`);
+                                  }}
+                                  className="px-2.5 py-1 bg-[#492785] text-white rounded text-[11px] font-semibold cursor-pointer"
+                                >
+                                  Set Stage {stage.code}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB 2: TEAM & INDEPENDENCE */}
+                {cockpitTab === 'team' && (
+                  <div className="space-y-4">
+                    <div className="divide-y divide-slate-200/75 dark:divide-purple-300/15 border border-slate-200/85 dark:border-purple-300/15 rounded-lg bg-white/60 dark:bg-white/[0.03]">
+                      {teamList.map((member, idx) => (
+                        <div key={`${member.name}-${idx}`} className="p-3 flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <div className="font-bold text-slate-900 dark:text-purple-50">{member.name}</div>
+                            <div className="text-[11px] text-slate-500 dark:text-purple-300/75">
+                              {member.role} · <span className="font-mono-tabular">{member.hours} hrs</span>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            {member.indep ? (
+                              <span className="px-2.5 py-1 rounded-full bg-[#DCEFE2] text-[#1E6339] font-semibold">
+                                Independence signed {member.indepDate || ''}
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const todayStr = formatDateForDisplay(new Date().toISOString().slice(0, 10));
+                                  const nextTeam: EngagementTeamMember[] = teamList.map((m, i) =>
+                                    i === idx ? { ...m, indep: true, indepDate: todayStr } : m
+                                  );
+                                  saveEngagementPatch(
+                                    { teamMembers: nextTeam },
+                                    `Independence declared by ${member.name}`
+                                  );
+                                  notify(`Independence declaration signed for ${member.name}.`);
+                                }}
+                                className="px-3 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded font-semibold cursor-pointer whitespace-nowrap"
+                              >
+                                Sign independence
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextTeam = teamList.filter((_, i) => i !== idx);
+                                saveEngagementPatch({ teamMembers: nextTeam }, `Removed ${member.name} from engagement team`);
+                              }}
+                              className="px-2 py-1 border border-slate-300/90 dark:border-purple-300/25 rounded text-rose-700 dark:text-rose-300 font-semibold cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                      {teamList.length === 0 && (
+                        <div className="p-4 text-center text-slate-500">No engagement team members assigned yet.</div>
+                      )}
+                    </div>
+
+                    <div className="p-3.5 rounded-lg border border-slate-200/85 dark:border-purple-300/15 bg-white/60 dark:bg-white/[0.03] grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
+                      <div>
+                        <label className="block font-semibold mb-1">Auditor</label>
+                        <select
+                          value={newMemberName}
+                          onChange={(e) => setNewMemberName(e.target.value)}
+                          className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                        >
+                          <option value="">Select auditor…</option>
+                          {auditorUsers.map((u) => (
+                            <option key={u.id} value={u.name}>{u.name} ({u.headerSubtitle || u.roleTitle})</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-semibold mb-1">Team Role</label>
+                        <select
+                          value={newMemberRole}
+                          onChange={(e) => setNewMemberRole(e.target.value as EngagementTeamRole)}
+                          className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                        >
+                          {TEAM_ROLE_OPTIONS.map((r) => (
+                            <option key={r} value={r}>{r}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-semibold mb-1">Budgeted Hours</label>
+                        <input
+                          type="number"
+                          min={4}
+                          value={newMemberHours}
+                          onChange={(e) => setNewMemberHours(Number(e.target.value) || 40)}
+                          className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!newMemberName}
+                        onClick={() => {
+                          if (!newMemberName) return;
+                          const nextTeam: EngagementTeamMember[] = [
+                            ...teamList,
+                            { name: newMemberName, role: newMemberRole, hours: newMemberHours, indep: false },
+                          ];
+                          const patch: Partial<AuditEngagement> = { teamMembers: nextTeam };
+                          if (newMemberRole === 'Audit-in-charge') patch.lead = newMemberName;
+                          if (newMemberRole === 'Engagement supervisor') patch.headReviewer = newMemberName;
+                          saveEngagementPatch(patch, `Added ${newMemberName} (${newMemberRole}) to engagement team`);
+                          setNewMemberName('');
+                          notify(`Added ${newMemberName} to engagement team.`);
+                        }}
+                        className="px-3 py-1.5 bg-[#492785] hover:bg-[#3b1f6b] text-white font-semibold rounded cursor-pointer disabled:opacity-50"
+                      >
+                        + Add team member
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB 3: 9 MILESTONES & RESCHEDULE */}
+                {cockpitTab === 'milestones' && (
+                  <div className="space-y-4">
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <span className="font-bold text-slate-900 dark:text-purple-50 uppercase tracking-wider">
+                          9 Engagement Milestones
+                        </span>
+                        <span className="font-mono-tabular font-semibold text-[#492785] dark:text-purple-300">
+                          {completedTimelineCount}/{totalTimelineCount} done
+                        </span>
+                      </div>
+                      <div className="divide-y divide-slate-200/70 dark:divide-purple-300/10 border border-slate-200/85 dark:border-purple-300/15 rounded-md">
+                        {milestonesList.map((ms: EngagementMilestone, idx: number) => (
+                          <div key={ms.id} className="p-2.5 flex items-center justify-between gap-3 bg-white/75 dark:bg-[#1B1330]/75">
+                            <div className="flex items-center gap-2.5">
+                              <span className="font-mono-tabular font-bold text-slate-400 w-5">
+                                {String(idx + 1).padStart(2, '0')}
+                              </span>
+                              <div>
+                                <div className="font-semibold text-slate-900 dark:text-purple-50">{ms.label}</div>
+                                <div className="text-[11px] text-slate-500 dark:text-purple-300/75">
+                                  Stage 0{ms.stageId} · {ms.owner} · {ms.startDate} – {ms.endDate}
+                                  {ms.done && ms.doneAt ? ` · Completed ${ms.doneAt}` : ''}
+                                </div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextDone = !ms.done;
+                                const todayStr = formatDateForDisplay(new Date().toISOString().slice(0, 10));
+                                const nextList = milestonesList.map((m) =>
+                                  m.id === ms.id ? { ...m, done: nextDone, doneAt: nextDone ? todayStr : undefined } : m
+                                );
+                                saveEngagementPatch(
+                                  { workflowMilestones: nextList },
+                                  `Milestone "${ms.label}" marked ${nextDone ? 'completed' : 'pending'}`
+                                );
+                              }}
+                              className={`px-2.5 py-1 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+                                ms.done
+                                  ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
+                                  : 'bg-[#542D84] text-white hover:bg-[#412268]'
+                              }`}
+                            >
+                              {ms.done ? 'Completed ✓' : 'Mark done'}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Reschedule Engagement */}
+                    <div className="p-3.5 rounded-lg border border-slate-200/85 dark:border-purple-300/15 bg-white/60 dark:bg-white/[0.03] space-y-3">
+                      <div className="font-bold text-slate-900 dark:text-purple-50 uppercase tracking-wider">
+                        Reschedule Engagement (Automatically shifts incomplete milestones &amp; PBC due dates)
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                        <div>
+                          <label className="block font-semibold mb-1">New Start Date</label>
+                          <input
+                            type="date"
+                            value={reschedStart}
+                            onChange={(e) => setReschedStart(e.target.value)}
+                            className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold mb-1">New End Date</label>
+                          <input
+                            type="date"
+                            value={reschedEnd}
+                            onChange={(e) => setReschedEnd(e.target.value)}
+                            className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold mb-1">Status Update</label>
+                          <select
+                            value={reschedStatus}
+                            onChange={(e) => setReschedStatus(e.target.value)}
+                            className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                          >
+                            <option value="Keep current">Keep current ({eng.status})</option>
+                            <option value="Scheduled">Scheduled</option>
+                            <option value="Deferred">Deferred</option>
+                            <option value="In progress">In progress</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block font-semibold mb-1">Reason *</label>
+                          <input
+                            type="text"
+                            value={reschedReason}
+                            onChange={(e) => setReschedReason(e.target.value)}
+                            placeholder="Reason for schedule change..."
+                            className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        {eng.status === 'Closed' && onScheduleNextCycle ? (
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold">Next cycle (months):</span>
+                            <input
+                              type="number"
+                              min={6}
+                              max={60}
+                              value={nextCycleMonths}
+                              onChange={(e) => setNextCycleMonths(Number(e.target.value) || 12)}
+                              className="w-16 px-2 py-1 border border-slate-300/90 rounded"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onScheduleNextCycle(eng.id, nextCycleMonths);
+                                notify(`Next-cycle audit created (+${nextCycleMonths}m).`);
+                              }}
+                              className="px-3 py-1 bg-emerald-700 text-white rounded font-semibold cursor-pointer"
+                            >
+                              Schedule next cycle
+                            </button>
+                          </div>
+                        ) : <span />}
+                        <button
+                          type="button"
+                          disabled={!reschedStart || !reschedEnd || !reschedReason.trim()}
+                          onClick={() => {
+                            if (onRescheduleEngagement) {
+                              onRescheduleEngagement(eng.id, reschedStart, reschedEnd, reschedReason, reschedStatus);
+                            } else {
+                              const updated = rescheduleEngagementData(eng, reschedStart, reschedEnd, reschedReason, reschedStatus, currentUser.name);
+                              onUpdateEngagement?.(updated);
+                            }
+                            setReschedReason('');
+                            notify(`${eng.ref} rescheduled (${reschedStart} → ${reschedEnd}).`);
+                          }}
+                          className="px-3.5 py-1.5 bg-[#492785] hover:bg-[#3b1f6b] text-white font-semibold rounded cursor-pointer disabled:opacity-50"
+                        >
+                          Apply reschedule
+                        </button>
+                      </div>
+                      {(eng.rescheduleHistory ?? []).length > 0 && (
+                        <div className="pt-2 border-t border-slate-200/75 dark:border-purple-300/15 space-y-1">
+                          <div className="font-semibold text-slate-700 dark:text-purple-200">Reschedule History</div>
+                          {eng.rescheduleHistory!.map((rh) => (
+                            <div key={rh.id} className="text-[11px] text-slate-600 dark:text-purple-200/80">
+                              {rh.at} by <strong>{rh.by}</strong>: {rh.oldStart}–{rh.oldEnd} → {rh.newStart}–{rh.newEnd} · {rh.reason}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB 4: PRE-FIELDWORK DOCS (NL, TA, TL, DRL) */}
+                {cockpitTab === 'docs' && (
+                  <div className="space-y-3">
+                    {DOC_TYPE_DEFS.map((def) => {
+                      const doc = docsMap[def.key];
+                      return (
+                        <div
+                          key={def.key}
+                          className="p-3.5 rounded-lg border border-slate-200/85 dark:border-purple-300/15 bg-white/60 dark:bg-white/[0.03] space-y-2.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <span className="font-mono-tabular font-bold text-[#492785] dark:text-purple-300 mr-2">
+                                {def.key}
+                              </span>
+                              <span className="font-bold text-slate-900 dark:text-purple-50">{def.label}</span>
+                              <span className="text-[11px] text-slate-500 ml-2">{def.purpose}</span>
+                            </div>
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full font-semibold ${
+                                doc.status === 'Sent'
+                                  ? 'bg-[#DCEFE2] text-[#1E6339]'
+                                  : doc.status === 'Signed'
+                                  ? 'bg-[#DCE8FB] text-[#1D4ED8]'
+                                  : doc.status === 'For signature'
+                                  ? 'bg-amber-100 text-amber-900'
+                                  : 'bg-slate-200 text-slate-700'
+                              }`}
+                            >
+                              {doc.status}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
+                            <div>
+                              <label className="block font-semibold mb-1">Signatory</label>
+                              <select
+                                value={doc.signer || ''}
+                                onChange={(e) => updatePreDoc(def.key, { signer: e.target.value })}
+                                className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                              >
+                                <option value="">Select signer…</option>
+                                {auditorUsers.map((u) => (
+                                  <option key={`sig-${def.key}-${u.id}`} value={u.name}>{u.name}</option>
+                                ))}
+                              </select>
+                            </div>
+                            {def.key === 'NL' && (
+                              <div>
+                                <label className="block font-semibold mb-1">Addressee</label>
+                                <input
+                                  type="text"
+                                  value={doc.sentTo ?? eng.addresseeName ?? ''}
+                                  onChange={(e) => updatePreDoc(def.key, { sentTo: e.target.value })}
+                                  placeholder="Recipient name & title..."
+                                  className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                                />
+                              </div>
+                            )}
+                            {def.key === 'DRL' && (
+                              <div>
+                                <label className="block font-semibold mb-1">DRL Due Date</label>
+                                <input
+                                  type="date"
+                                  value={toDateInputValue(doc.drlDue || '')}
+                                  onChange={(e) => updatePreDoc(def.key, { drlDue: formatDateForDisplay(e.target.value) })}
+                                  className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                                />
+                              </div>
+                            )}
+                            <div>
+                              <label className="block font-semibold mb-1">Document Status</label>
+                              <div className="flex flex-wrap gap-1">
+                                {PRE_DOC_STATUSES.map((st) => (
+                                  <button
+                                    key={st}
+                                    type="button"
+                                    onClick={() => updatePreDoc(def.key, { status: st })}
+                                    className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                                      doc.status === st
+                                        ? 'bg-[#492785] text-white'
+                                        : 'bg-white/80 dark:bg-white/10 border border-slate-300/80 dark:border-purple-300/20 text-slate-700 dark:text-purple-200'
+                                    }`}
+                                  >
+                                    {st}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+
+                          {def.key === 'DRL' && (
+                            <div className="pt-2 border-t border-slate-200/75 dark:border-purple-300/15 space-y-2">
+                              <div className="font-semibold">
+                                Requested PBC Items ({(doc.drlItems ?? []).length}) — marking Sent seeds the Auditee PBC portal:
+                              </div>
+                              <ul className="space-y-1">
+                                {(doc.drlItems ?? []).map((item, i) => (
+                                  <li key={`${item}-${i}`} className="flex items-center justify-between gap-2 bg-white/70 dark:bg-white/[0.04] px-2.5 py-1 rounded">
+                                    <span>{i + 1}. {item}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updatePreDoc('DRL', {
+                                          drlItems: (doc.drlItems ?? []).filter((_, idx) => idx !== i),
+                                        })
+                                      }
+                                      className="text-rose-600 font-bold cursor-pointer"
+                                    >
+                                      ✕
+                                    </button>
+                                  </li>
+                                ))}
+                              </ul>
+                              <div className="flex gap-2">
+                                <input
+                                  type="text"
+                                  value={drlItemInput}
+                                  onChange={(e) => setDrlItemInput(e.target.value)}
+                                  placeholder="Add item to Document Request List..."
+                                  className="flex-1 px-2.5 py-1 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const clean = sanitizeText(drlItemInput, 200);
+                                    if (!clean) return;
+                                    updatePreDoc('DRL', { drlItems: [...(doc.drlItems ?? []), clean] });
+                                    setDrlItemInput('');
+                                  }}
+                                  className="px-3 py-1 bg-[#5A626A] text-white rounded font-semibold cursor-pointer"
+                                >
+                                  Add item
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/60 dark:border-purple-300/10">
+                  <div className="text-[11px] text-slate-500 dark:text-purple-300/75">
+                    {startGate.allowed
+                      ? 'Ready: Notification letter is Sent and Team assignment memo is Signed.'
+                      : startGate.reason}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {(eng.status === 'Planned' || eng.status === 'Scheduled') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleStartFieldwork();
+                          if (startGate.allowed) setShowCockpitModal(false);
+                        }}
+                        className="px-3.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-semibold rounded-md cursor-pointer"
+                      >
+                        Start fieldwork
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowCockpitModal(false)}
+                      className="px-4 py-1.5 bg-[#492785] hover:bg-[#3b1f6b] text-white font-semibold rounded-md cursor-pointer"
+                    >
+                      Close cockpit
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
-        </ModalPortal>
-      )}
+          </ModalPortal>
+        );
+      })()}
     </div>
   );
 };

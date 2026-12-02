@@ -16,7 +16,10 @@ import { formatAuditDate, getCurrentAccountEmail } from '../utils/auditMetadata'
 import { fetchActiveMasterData, fetchMasterData, saveMasterData } from '../utils/db';
 import {
   AuditEngagement,
+  IssuePendingRequest,
   IssueRegisterItem,
+  IssueUpdateEntry,
+  IssueWorkflowStatus,
   LifecycleStageId,
   MainTabId,
   AuditRiskLevel,
@@ -64,8 +67,16 @@ import {
 import {
   AppRoleDefinition,
   DEFAULT_ROLE_DEFINITIONS,
+  getRoleAuthorityInfo,
+  mergeWithDefaultRoles,
   normalizeRole,
 } from '../utils/rbac';
+import {
+  computeInitialClosureStepStatus,
+  computeUniverseEntityDueState,
+  ISSUE_CLOSURE_STEPS,
+  UniverseDueKey,
+} from '../utils/engagementWorkflow';
 
 // 1. OVERVIEW VIEW
 export const OverviewView: React.FC<{
@@ -557,6 +568,7 @@ export const OverviewView: React.FC<{
 export const AuditUniverseView: React.FC<{
   universe: UniverseEntity[];
   universeRecords: UniverseRecord[];
+  engagements?: AuditEngagement[];
   frequencies: { high: number; medium: number; low: number };
   auditDivisionRiskScales: AuditDivisionRiskScale[];
   entityTypes?: string[];
@@ -565,6 +577,7 @@ export const AuditUniverseView: React.FC<{
   onAddUniverseEntity?: (entity: UniverseEntity) => void;
   onUpdateUniverseEntity?: (entity: UniverseEntity) => void;
   onDeleteUniverseEntity?: (id: string) => void;
+  onPlanAuditFromUniverse?: (entityId: string) => void;
 }> = ({
   universe,
   frequencies,
@@ -572,9 +585,11 @@ export const AuditUniverseView: React.FC<{
   entityTypes: sharedEntityTypes,
   auditCategories: sharedAuditCategories,
   universeRecords,
+  engagements = [],
   onAddUniverseEntity,
   onUpdateUniverseEntity,
   onDeleteUniverseEntity,
+  onPlanAuditFromUniverse,
 }) => {
   const [records, setRecords] = useState<UniverseRecord[]>(universeRecords);
   const [dynamicEntityTypes, setDynamicEntityTypes] = useState<string[]>(
@@ -636,6 +651,7 @@ export const AuditUniverseView: React.FC<{
   const typeFilterRef = React.useRef<HTMLDivElement | null>(null);
   const [categoryFilter, setCategoryFilter] = useState('All categories');
   const [riskFilter, setRiskFilter] = useState('All risk levels');
+  const [dueFilter, setDueFilter] = useState<'all' | 'due_or_never' | UniverseDueKey>('all');
   const [showAddModal, setShowAddModal] = useState(false);
   const [addModalStep, setAddModalStep] = useState(0);
   const [editModalStep, setEditModalStep] = useState(0);
@@ -804,7 +820,17 @@ export const AuditUniverseView: React.FC<{
       r.subtitle.trim().toLowerCase() === categoryFilter.trim().toLowerCase();
     const matchesRisk =
       riskFilter === 'All risk levels' || r.riskLevel === riskFilter;
-    return matchesSearch && matchesType && matchesCat && matchesRisk;
+    const dueState = computeUniverseEntityDueState(
+      { name: r.name, lastAudited: r.lastAudit, nextDue: r.nextDue, cycleMonths: r.cycleMonths },
+      engagements
+    );
+    const matchesDue =
+      dueFilter === 'all'
+        ? true
+        : dueFilter === 'due_or_never'
+        ? dueState.key === 'overdue' || dueState.key === 'never' || dueState.key === 'due'
+        : dueState.key === dueFilter;
+    return matchesSearch && matchesType && matchesCat && matchesRisk && matchesDue;
   });
 
   const validateAddEntityStep = (step: number): boolean => {
@@ -1174,7 +1200,22 @@ export const AuditUniverseView: React.FC<{
           <option value="Low">Low</option>
         </select>
 
-        {(typeFilters.length > 0 || categoryFilter !== 'All categories' || riskFilter !== 'All risk levels' || searchQuery.trim() !== '') && (
+        <select
+          aria-label="Filter by due status"
+          value={dueFilter}
+          onChange={(e) => setDueFilter(e.target.value as typeof dueFilter)}
+          className="px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs font-medium text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+        >
+          <option value="all">Any due status</option>
+          <option value="due_or_never">Overdue, due, or never audited</option>
+          <option value="overdue">Overdue only</option>
+          <option value="never">Never audited</option>
+          <option value="due">Due within 90 days</option>
+          <option value="scheduled">Scheduled in plan</option>
+          <option value="ok">Not due</option>
+        </select>
+
+        {(typeFilters.length > 0 || categoryFilter !== 'All categories' || riskFilter !== 'All risk levels' || dueFilter !== 'all' || searchQuery.trim() !== '') && (
           <button
             type="button"
             onClick={() => {
@@ -1182,6 +1223,7 @@ export const AuditUniverseView: React.FC<{
               setTypeFilters([]);
               setCategoryFilter('All categories');
               setRiskFilter('All risk levels');
+              setDueFilter('all');
             }}
             className="text-xs font-semibold text-[#492785] dark:text-purple-300 hover:underline cursor-pointer px-1.5"
           >
@@ -1221,6 +1263,10 @@ export const AuditUniverseView: React.FC<{
               const divisionName = auditDivisionRiskScales.find(
                 (scale) => scale.id === rec.auditDivisionId
               )?.name;
+              const liveDueState = computeUniverseEntityDueState(
+                { name: rec.name, lastAudited: rec.lastAudit, nextDue: rec.nextDue, cycleMonths: cycle },
+                engagements
+              );
 
               return (
                 <tr key={rec.id} className="hover:bg-purple-50/60 dark:hover:bg-white/10 transition-colors">
@@ -1259,14 +1305,16 @@ export const AuditUniverseView: React.FC<{
                     <div className="text-slate-900 dark:text-purple-50 font-medium">{rec.nextDue}</div>
                     <div
                       className={`text-xs font-medium mt-0.5 ${
-                        rec.nextDueStatus === 'Overdue'
+                        liveDueState.key === 'overdue'
                           ? 'text-[#B93829]'
-                          : rec.nextDueStatus === 'Due soon'
+                          : liveDueState.key === 'due' || liveDueState.key === 'never'
                           ? 'text-[#D97724]'
+                          : liveDueState.key === 'scheduled'
+                          ? 'text-[#492785] dark:text-purple-300'
                           : 'text-emerald-700 dark:text-emerald-300'
                       }`}
                     >
-                      {rec.nextDueStatus}
+                      {liveDueState.label}
                     </div>
                   </td>
                   <td className="py-3.5 px-4 text-slate-700 dark:text-purple-200 text-xs break-all">
@@ -1280,10 +1328,19 @@ export const AuditUniverseView: React.FC<{
                   </td>
                   <td className="py-3.5 pl-4 text-right">
                     <div className="flex items-center justify-end gap-1.5">
+                      {!liveDueState.openEngagement && onPlanAuditFromUniverse && (
+                        <button
+                          type="button"
+                          onClick={() => onPlanAuditFromUniverse(rec.id)}
+                          className="px-2.5 py-1 bg-[#492785] hover:bg-[#3b1f6b] text-white rounded text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                        >
+                          Plan audit
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleOpenEditModal(rec)}
-                        className="px-2.5 py-1 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-100/60 dark:hover:bg-purple-500/20 text-[#492785] dark:text-purple-300 border border-purple-200 rounded text-xs font-semibold cursor-pointer transition-colors"
+                        className="px-2.5 py-1 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-100/60 dark:hover:bg-purple-500/20 text-[#492785] dark:text-purple-300 border border-purple-200 rounded text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0"
                       >
                         Edit
                       </button>
@@ -1295,7 +1352,7 @@ export const AuditUniverseView: React.FC<{
                             onDeleteUniverseEntity(rec.id);
                           }
                         }}
-                        className="px-2.5 py-1 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 text-slate-700 dark:text-purple-200 border border-slate-300/90 dark:border-purple-300/25 rounded text-xs font-medium cursor-pointer"
+                        className="px-2.5 py-1 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 text-slate-700 dark:text-purple-200 border border-slate-300/90 dark:border-purple-300/25 rounded text-xs font-medium cursor-pointer whitespace-nowrap shrink-0"
                       >
                         Remove
                       </button>
@@ -1410,7 +1467,19 @@ export const AuditUniverseView: React.FC<{
                     <select
                       required
                       value={newSubtitle}
-                      onChange={(e) => setNewSubtitle(e.target.value)}
+                      onChange={(e) => {
+                        const cat = e.target.value;
+                        setNewSubtitle(cat);
+                        if (!newAuditDivisionId) {
+                          const match = auditDivisionRiskScales.find(
+                            (s) => s.name.trim().toLowerCase() === cat.trim().toLowerCase()
+                          );
+                          if (match) {
+                            setNewAuditDivisionId(match.id);
+                            syncAddScheduleDefaults(newRiskScore, match.id, newLastAudit);
+                          }
+                        }
+                      }}
                       className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
                     >
                       {dynamicCategories.map((cat) => (
@@ -1475,6 +1544,14 @@ export const AuditUniverseView: React.FC<{
                         </option>
                       ))}
                     </select>
+                    {(() => {
+                      const matched = dynamicOwners.find((o) => `${o.head} (${o.unit})` === newOwner);
+                      return matched ? (
+                        <p className="text-[10.5px] text-slate-500 dark:text-purple-300/75 mt-1">
+                          {matched.title}{matched.email ? ` · ${matched.email}` : ''}{matched.reportsTo ? ` · Reports to: ${matched.reportsTo}` : ''}
+                        </p>
+                      ) : null;
+                    })()}
                   </div>
                 </div>
               </div>
@@ -1883,6 +1960,14 @@ export const AuditUniverseView: React.FC<{
                         </option>
                       ))}
                     </select>
+                    {(() => {
+                      const matched = dynamicOwners.find((o) => `${o.head} (${o.unit})` === editOwner);
+                      return matched ? (
+                        <p className="text-[10.5px] text-slate-500 dark:text-purple-300/75 mt-1">
+                          {matched.title}{matched.email ? ` · ${matched.email}` : ''}{matched.reportsTo ? ` · Reports to: ${matched.reportsTo}` : ''}
+                        </p>
+                      ) : null;
+                    })()}
                   </div>
                 </div>
               </div>
@@ -2329,99 +2414,372 @@ export const TimelineView: React.FC<{
   );
 };
 
-// 4. ISSUES VIEW (Exact match to Audit-Management-System (5).png)
+const AWAITING_CLOSURE_STATUSES: IssueWorkflowStatus[] = [
+  'For auditee head approval',
+  'For auditor review',
+  'For engagement lead approval',
+  'For independent review',
+  'For validation',
+];
+
+// 4. ISSUES VIEW
 export const IssuesView: React.FC<{
   engagements: AuditEngagement[];
   issues: IssueRegisterItem[];
   onUpdateIssue: (issue: IssueRegisterItem) => void;
   activeLifecycleStage: LifecycleStageId;
   onValidateAndCloseFinding: (engagementId: string, findingId: string) => void;
-}> = ({ activeLifecycleStage, engagements, onValidateAndCloseFinding, issues: initialIssues, onUpdateIssue }) => {
+  currentUser?: UserProfile;
+}> = ({
+  activeLifecycleStage,
+  engagements,
+  onValidateAndCloseFinding,
+  issues: initialIssues,
+  onUpdateIssue,
+  currentUser,
+}) => {
   const [issues, setIssues] = useState<IssueRegisterItem[]>(initialIssues);
+  const [auditeeDirectory, setAuditeeDirectory] = useState<AuditeeUnitRecord[]>(
+    normalizeAuditeeDirectory(DEFAULT_AUDITEE_DIRECTORY)
+  );
 
   React.useEffect(() => {
     setIssues(initialIssues);
   }, [initialIssues]);
 
+  React.useEffect(() => {
+    fetchMasterData<AuditeeUnitRecord[]>('auditee_directory', DEFAULT_AUDITEE_DIRECTORY).then((dirs) => {
+      if (Array.isArray(dirs) && dirs.length > 0) {
+        const active = normalizeAuditeeDirectory(dirs).filter((d) => d.isActive !== false);
+        if (active.length > 0) setAuditeeDirectory(active);
+      }
+    });
+  }, []);
+
   const [filterTab, setFilterTab] = useState<string>(
-    activeLifecycleStage === 6 ? 'For validation' : 'Open'
+    activeLifecycleStage === 6 ? 'Awaiting closure' : 'Open'
   );
   const [selectedIssue, setSelectedIssue] = useState<IssueRegisterItem | null>(null);
   const [issueModalStep, setIssueModalStep] = useState(0);
+  const [actionMode, setActionMode] = useState<'progress' | 'closure' | 'extension' | 'reassign'>('progress');
+  const [progressInput, setProgressInput] = useState<number>(0);
+  const [progressNote, setProgressNote] = useState('');
+  const [closureRemarks, setClosureRemarks] = useState('');
+  const [closureAttachment, setClosureAttachment] = useState('');
   const [extensionDate, setExtensionDate] = useState('');
   const [extensionReason, setExtensionReason] = useState('');
-  const [closureRemarks, setClosureRemarks] = useState('');
+  const [reassignOwnerKey, setReassignOwnerKey] = useState('');
+  const [reassignReason, setReassignReason] = useState('');
+  const [reviewComment, setReviewComment] = useState('');
+  const [issueNotice, setIssueNotice] = useState<string | null>(null);
+
+  const liveSelectedIssue = selectedIssue
+    ? issues.find((i) => i.id === selectedIssue.id) ?? selectedIssue
+    : null;
 
   const openIssues = issues.filter((i) => i.status !== 'Closed');
   const overdueIssues = issues.filter((i) => i.isOverdue && i.status !== 'Closed');
   const dueSoonIssues = issues.filter((i) => i.isDueSoon && i.status !== 'Closed');
-  const forValidationIssues = issues.filter((i) => i.status === 'For validation');
+  const awaitingClosureIssues = issues.filter((i) => AWAITING_CLOSURE_STATUSES.includes(i.status));
+  const extensionRequestedIssues = issues.filter(
+    (i) => i.status === 'Extension requested' || i.pendingRequest?.status === 'Pending'
+  );
   const closedIssues = issues.filter((i) => i.status === 'Closed');
 
   const displayed = issues.filter((iss) => {
     if (filterTab === 'Open') return iss.status !== 'Closed';
     if (filterTab === 'Overdue') return iss.isOverdue && iss.status !== 'Closed';
-    if (filterTab === 'For validation') return iss.status === 'For validation';
+    if (filterTab === 'Awaiting closure' || filterTab === 'For validation') {
+      return AWAITING_CLOSURE_STATUSES.includes(iss.status);
+    }
+    if (filterTab === 'Extension requested') {
+      return iss.status === 'Extension requested' || iss.pendingRequest?.status === 'Pending';
+    }
     if (filterTab === 'Closed') return iss.status === 'Closed';
     return true;
   });
 
-  const handleValidateClose = (issue: IssueRegisterItem) => {
-    const evidence = closureRemarks.trim();
-    if (!evidence) return;
-    const updated: IssueRegisterItem = {
-      ...issue,
-      status: 'Closed',
-      modifiedBy: getCurrentAccountEmail(),
-      modifiedAt: new Date().toISOString(),
-      isOverdue: false,
-      isDueSoon: false,
-      daysStatus: `Closed ${new Date().toLocaleDateString('en-GB')}`,
-      evidenceNote: evidence,
+  const actorName = currentUser?.name || getCurrentAccountEmail();
+  const actorRole = currentUser?.headerSubtitle || currentUser?.roleTitle || 'User';
+  const nowLabel = () =>
+    new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+
+  const resolveIssueMeta = (iss: IssueRegisterItem) => {
+    const eng = engagements.find((e) => e.ref === iss.auditRef || e.id === iss.auditRef);
+    const dirMatch = auditeeDirectory.find(
+      (d) =>
+        d.head.trim().toLowerCase() === iss.owner.trim().toLowerCase() ||
+        iss.owner.toLowerCase().includes(d.head.trim().toLowerCase()) ||
+        d.unit.trim().toLowerCase() === iss.ownerUnit.trim().toLowerCase()
+    );
+    return {
+      engagement: eng,
+      auditeeHead: iss.auditeeHead || dirMatch?.reportsTo || '',
+      monitor: iss.monitor || eng?.lead || 'Reviewing auditor',
+      approver: iss.approver || eng?.headReviewer || 'Engagement lead',
+      escalation: iss.escalation || dirMatch?.reportsTo || eng?.headReviewer || 'Chief Audit Executive',
     };
-    setIssues((prev) =>
-      prev.map((item) => (item.id === issue.id ? updated : item))
-    );
-    onUpdateIssue(updated);
-    const engagement = engagements.find(
-      (item) => item.ref === issue.auditRef || item.id === issue.auditRef
-    );
-    const finding = engagement?.findings.find(
-      (item) => item.title.trim().toLowerCase() === issue.title.trim().toLowerCase()
-    );
-    if (engagement && finding) onValidateAndCloseFinding(engagement.id, finding.id);
-    setClosureRemarks('');
-    setExtensionReason('');
-    setSelectedIssue(null);
   };
 
-  const handleGrantExtension = (issue: IssueRegisterItem) => {
-    const reason = extensionReason.trim();
-    const currentDueDate = toDateInputValue(issue.currentDue);
-    if (!extensionDate || !currentDueDate || extensionDate <= currentDueDate || !reason) return;
+  const commitIssueUpdate = (updated: IssueRegisterItem, toastText: string) => {
+    setIssues((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    setSelectedIssue(updated);
+    onUpdateIssue(updated);
+    setIssueNotice(toastText);
+  };
+
+  const linkAndCloseFinding = (iss: IssueRegisterItem) => {
+    const engagement = engagements.find(
+      (item) => item.ref === iss.auditRef || item.id === iss.auditRef
+    );
+    const finding = engagement?.findings.find(
+      (item) =>
+        (iss.linkedFindingId && item.id === iss.linkedFindingId) ||
+        item.title.trim().toLowerCase() === iss.title.trim().toLowerCase()
+    );
+    if (engagement && finding) {
+      onValidateAndCloseFinding(engagement.id, finding.id);
+    }
+  };
+
+  const appendUpdate = (
+    iss: IssueRegisterItem,
+    kind: IssueUpdateEntry['kind'],
+    note: string,
+    progressPct?: number
+  ): IssueUpdateEntry[] => [
+    {
+      id: `upd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      at: nowLabel(),
+      by: actorName,
+      role: actorRole,
+      kind,
+      note,
+      progressPct,
+    },
+    ...(iss.updates ?? []),
+  ];
+
+  const handleStatusUpdate = (iss: IssueRegisterItem) => {
+    const note = progressNote.trim();
+    if (!note) return;
+    const clampedPct = Math.max(0, Math.min(100, Math.round(progressInput)));
+    const nextStatus: IssueWorkflowStatus =
+      iss.status === 'Open' || iss.status === 'Returned by auditor' || iss.status === 'Rejected by engagement lead'
+        ? 'In progress'
+        : iss.status;
     const updated: IssueRegisterItem = {
-      ...issue,
-      currentDue: formatDateForDisplay(extensionDate),
-      extensionReason: reason,
+      ...iss,
+      progress: clampedPct,
+      status: nextStatus,
+      updates: appendUpdate(iss, 'progress', note, clampedPct),
       modifiedBy: getCurrentAccountEmail(),
       modifiedAt: new Date().toISOString(),
-      extensionCount: issue.extensionCount + 1,
-      isOverdue: false,
-      isDueSoon: false,
-      daysStatus: `Extended to ${formatDateForDisplay(extensionDate)}`,
-      status: 'In progress',
     };
-    setIssues((prev) =>
-      prev.map((item) => (item.id === issue.id ? updated : item))
-    );
-    onUpdateIssue(updated);
+    commitIssueUpdate(updated, `Updated progress to ${clampedPct}% on ${iss.ref}.`);
+    setProgressNote('');
+  };
+
+  const handleSubmitForClosure = (iss: IssueRegisterItem) => {
+    const remarks = closureRemarks.trim();
+    if (!remarks) return;
+    const { nextStatus, resolvedHead } = computeInitialClosureStepStatus(iss, auditeeDirectory);
+    const fullNote = closureAttachment ? `${remarks} (Evidence: ${closureAttachment})` : remarks;
+    const updated: IssueRegisterItem = {
+      ...iss,
+      progress: 100,
+      status: nextStatus,
+      auditeeHead: resolvedHead || iss.auditeeHead,
+      evidenceNote: fullNote,
+      updates: appendUpdate(iss, 'closure', `Submitted for closure: ${fullNote}`, 100),
+      modifiedBy: getCurrentAccountEmail(),
+      modifiedAt: new Date().toISOString(),
+    };
+    commitIssueUpdate(updated, `${iss.ref} submitted to "${nextStatus}".`);
+    setClosureRemarks('');
+    setClosureAttachment('');
+  };
+
+  const handleRequestExtension = (iss: IssueRegisterItem) => {
+    const reason = extensionReason.trim();
+    const currentDueIso = toDateInputValue(iss.currentDue);
+    if (!extensionDate || (currentDueIso && extensionDate <= currentDueIso) || !reason) return;
+    const formattedExt = formatDateForDisplay(extensionDate);
+    const req: IssuePendingRequest = {
+      id: `req-${Date.now()}`,
+      kind: 'extension',
+      requestedBy: actorName,
+      requestedAt: nowLabel(),
+      reason,
+      requestedDate: formattedExt,
+      status: 'Pending',
+    };
+    const updated: IssueRegisterItem = {
+      ...iss,
+      status: 'Extension requested',
+      extensionReason: reason,
+      pendingRequest: req,
+      updates: appendUpdate(
+        iss,
+        'extension',
+        `Requested due-date extension to ${formattedExt}: ${reason}`
+      ),
+      modifiedBy: getCurrentAccountEmail(),
+      modifiedAt: new Date().toISOString(),
+    };
+    commitIssueUpdate(updated, `Extension request to ${formattedExt} logged for IA approval.`);
     setExtensionReason('');
-    setSelectedIssue(null);
+  };
+
+  const handleRequestReassignment = (iss: IssueRegisterItem) => {
+    const reason = reassignReason.trim();
+    const targetUnit = auditeeDirectory.find(
+      (d) => `${d.head} (${d.unit})` === reassignOwnerKey || d.id === reassignOwnerKey
+    );
+    if (!targetUnit || !reason) return;
+    const req: IssuePendingRequest = {
+      id: `req-${Date.now()}`,
+      kind: 'reassign',
+      requestedBy: actorName,
+      requestedAt: nowLabel(),
+      reason,
+      requestedOwner: targetUnit.head,
+      requestedUnit: targetUnit.unit,
+      status: 'Pending',
+    };
+    const updated: IssueRegisterItem = {
+      ...iss,
+      pendingRequest: req,
+      updates: appendUpdate(
+        iss,
+        'reassign',
+        `Requested reassignment to ${targetUnit.head} (${targetUnit.unit}): ${reason}`
+      ),
+      modifiedBy: getCurrentAccountEmail(),
+      modifiedAt: new Date().toISOString(),
+    };
+    commitIssueUpdate(updated, `Reassignment request to ${targetUnit.head} submitted.`);
+    setReassignReason('');
+  };
+
+  const handleDecidePendingRequest = (iss: IssueRegisterItem, approve: boolean) => {
+    const pending = iss.pendingRequest;
+    if (!pending) return;
+    if (pending.kind === 'extension') {
+      const updated: IssueRegisterItem = approve && pending.requestedDate
+        ? {
+            ...iss,
+            currentDue: pending.requestedDate,
+            extensionCount: iss.extensionCount + 1,
+            isOverdue: false,
+            isDueSoon: false,
+            daysStatus: `Extended to ${pending.requestedDate}`,
+            status: 'In progress',
+            pendingRequest: { ...pending, status: 'Approved', decidedBy: actorName, decidedAt: nowLabel() },
+            updates: appendUpdate(
+              iss,
+              'decision',
+              `Extension to ${pending.requestedDate} approved by ${actorName}.`
+            ),
+            modifiedBy: getCurrentAccountEmail(),
+            modifiedAt: new Date().toISOString(),
+          }
+        : {
+            ...iss,
+            status: iss.isOverdue ? 'Overdue' : 'In progress',
+            pendingRequest: { ...pending, status: 'Rejected', decidedBy: actorName, decidedAt: nowLabel() },
+            updates: appendUpdate(
+              iss,
+              'decision',
+              `Extension request declined by ${actorName}.`
+            ),
+            modifiedBy: getCurrentAccountEmail(),
+            modifiedAt: new Date().toISOString(),
+          };
+      commitIssueUpdate(updated, approve ? 'Extension request approved.' : 'Extension request declined.');
+      return;
+    }
+
+    const matchedNewUnit = auditeeDirectory.find(
+      (d) =>
+        d.head.toLowerCase() === (pending.requestedOwner || '').toLowerCase() &&
+        d.unit.toLowerCase() === (pending.requestedUnit || '').toLowerCase()
+    );
+    const updated: IssueRegisterItem = approve && pending.requestedOwner
+      ? {
+          ...iss,
+          owner: pending.requestedOwner,
+          ownerUnit: pending.requestedUnit || iss.ownerUnit,
+          auditeeHead: matchedNewUnit?.reportsTo || iss.auditeeHead,
+          pendingRequest: { ...pending, status: 'Approved', decidedBy: actorName, decidedAt: nowLabel() },
+          updates: appendUpdate(
+            iss,
+            'decision',
+            `Reassigned to ${pending.requestedOwner} (${pending.requestedUnit || iss.ownerUnit}) by ${actorName}.`
+          ),
+          modifiedBy: getCurrentAccountEmail(),
+          modifiedAt: new Date().toISOString(),
+        }
+      : {
+          ...iss,
+          pendingRequest: { ...pending, status: 'Rejected', decidedBy: actorName, decidedAt: nowLabel() },
+          updates: appendUpdate(iss, 'decision', `Reassignment request declined by ${actorName}.`),
+          modifiedBy: getCurrentAccountEmail(),
+          modifiedAt: new Date().toISOString(),
+        };
+    commitIssueUpdate(updated, approve ? 'Issue owner reassigned.' : 'Reassignment declined.');
+  };
+
+  const handleClosureDecision = (
+    iss: IssueRegisterItem,
+    nextStatus: IssueWorkflowStatus,
+    noteText: string,
+    extraFlags?: { contested?: boolean }
+  ) => {
+    const isClosing = nextStatus === 'Closed';
+    const updated: IssueRegisterItem = {
+      ...iss,
+      status: nextStatus,
+      contested: extraFlags?.contested ?? iss.contested,
+      isOverdue: isClosing ? false : iss.isOverdue,
+      isDueSoon: isClosing ? false : iss.isDueSoon,
+      daysStatus: isClosing ? `Closed ${nowLabel()}` : iss.daysStatus,
+      closedAt: isClosing ? nowLabel() : iss.closedAt,
+      closedBy: isClosing ? actorName : iss.closedBy,
+      evidenceNote: isClosing && noteText ? noteText : iss.evidenceNote,
+      updates: appendUpdate(iss, 'decision', noteText || `Moved to ${nextStatus}`),
+      modifiedBy: getCurrentAccountEmail(),
+      modifiedAt: new Date().toISOString(),
+    };
+    commitIssueUpdate(updated, `${iss.ref} moved to "${nextStatus}".`);
+    if (isClosing) {
+      linkAndCloseFinding(updated);
+    }
+    setReviewComment('');
+  };
+
+  const getStatusBadgeClasses = (status: IssueWorkflowStatus) => {
+    if (status === 'Overdue' || status === 'Rejected by engagement lead' || status === 'Returned by auditor') {
+      return 'bg-rose-100 text-[#B93829] dark:bg-rose-500/20 dark:text-rose-200';
+    }
+    if (status === 'Extension requested') {
+      return 'bg-amber-100 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200';
+    }
+    if (AWAITING_CLOSURE_STATUSES.includes(status)) {
+      return 'bg-[#DCE8FB] text-[#1D4ED8] dark:bg-sky-500/20 dark:text-sky-200';
+    }
+    if (status === 'Closed') {
+      return 'bg-[#DCEFE2] text-[#1E6339] dark:bg-emerald-500/20 dark:text-emerald-200';
+    }
+    if (status === 'Open') {
+      return 'bg-purple-100/55 dark:bg-white/[0.08] text-slate-700 dark:text-purple-200 border border-slate-200/85 dark:border-purple-300/15';
+    }
+    return 'bg-[#E4DDF8] dark:bg-purple-500/25 text-[#492785] dark:text-purple-200';
   };
 
   return (
     <div className="space-y-4">
-      {/* Top 4 KPI Cards matching Audit-Management-System (5).png */}
+      {/* Top 4 KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 p-5 shadow-2xs">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-purple-300/75">
@@ -2461,18 +2819,18 @@ export const IssuesView: React.FC<{
 
         <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 p-5 shadow-2xs">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-purple-300/75">
-            AWAITING VALIDATION
+            AWAITING CLOSURE
           </div>
-          <div className="text-[30px] font-bold text-slate-900 dark:text-purple-50 font-mono-tabular leading-tight mt-1">
-            {forValidationIssues.length}
+          <div className="text-[30px] font-bold text-[#1D4ED8] dark:text-sky-300 font-mono-tabular leading-tight mt-1">
+            {awaitingClosureIssues.length}
           </div>
           <div className="text-xs text-slate-500 dark:text-purple-300/75 mt-2 tabular-nums">
-            Evidence submitted by owner
+            In 4-step closure validation
           </div>
         </div>
       </div>
 
-      {/* Issue Register Card matching Audit-Management-System (5).png */}
+      {/* Issue Register Card */}
       <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
@@ -2480,7 +2838,7 @@ export const IssuesView: React.FC<{
               Issue register &amp; monitoring
             </h2>
             <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
-              Track agreed action plans, due date extensions, and evidence validation before closure.
+              Track remediation progress, reassignment &amp; extension requests, and 4-step closure sign-off.
             </p>
           </div>
 
@@ -2488,22 +2846,20 @@ export const IssuesView: React.FC<{
             {[
               { id: 'Open', label: `Open ${openIssues.length}` },
               { id: 'Overdue', label: `Overdue ${overdueIssues.length}` },
-              {
-                id: 'For validation',
-                label: `For validation ${forValidationIssues.length}`,
-              },
+              { id: 'Awaiting closure', label: `Awaiting closure ${awaitingClosureIssues.length}` },
+              { id: 'Extension requested', label: `Extensions ${extensionRequestedIssues.length}` },
               { id: 'Closed', label: `Closed ${closedIssues.length}` },
-              { id: 'All', label: 'All' },
+              { id: 'All', label: `All ${issues.length}` },
             ].map((tab) => {
-              const active = filterTab === tab.id;
+              const active = filterTab === tab.id || (filterTab === 'For validation' && tab.id === 'Awaiting closure');
               return (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => setFilterTab(tab.id)}
-                  className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer tabular-nums ${
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium border transition-colors cursor-pointer tabular-nums whitespace-nowrap ${
                     active
-                      ? 'bg-slate-900 text-white border-slate-900 font-semibold'
+                      ? 'bg-[#492785] text-white border-[#492785] font-semibold'
                       : 'bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-slate-700 dark:text-purple-200 border-slate-300/90 dark:border-purple-300/25 hover:bg-purple-50/70 dark:hover:bg-white/10'
                   }`}
                 >
@@ -2518,22 +2874,20 @@ export const IssuesView: React.FC<{
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200/85 dark:border-purple-300/15 text-[11px] font-semibold text-slate-500 dark:text-purple-300/75 uppercase tracking-wider">
-                <th className="py-2.5 pr-4 w-32">REF</th>
+                <th className="py-2.5 pr-4 w-28">REF</th>
                 <th className="py-2.5 px-4">ISSUE &amp; AUDIT</th>
                 <th className="py-2.5 px-4">SEVERITY</th>
                 <th className="py-2.5 px-4">OWNER</th>
-                <th className="py-2.5 px-4">ORIGINAL DUE</th>
+                <th className="py-2.5 px-4">PROGRESS</th>
                 <th className="py-2.5 px-4">CURRENT DUE</th>
                 <th className="py-2.5 px-4">STATUS</th>
-                <th className="py-2.5 px-4">ADDED BY</th>
-                <th className="py-2.5 px-4">MODIFIED BY</th>
-                <th className="py-2.5 px-4">LAST MODIFIED</th>
+                <th className="py-2.5 px-4">MODIFIED</th>
                 <th className="py-2.5 pl-4 text-right" />
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/70 dark:divide-purple-300/10 text-[13px] tabular-nums">
               {displayed.map((iss, index) => (
-                <tr key={iss.id} className="hover:bg-teal-50/30 transition-colors">
+                <tr key={iss.id} className="hover:bg-purple-50/40 dark:hover:bg-white/5 transition-colors">
                   <td className="py-3.5 pr-4 align-top font-mono-tabular text-xs font-semibold text-slate-800 dark:text-purple-100 whitespace-nowrap">
                     {normalizeLegacyIdentifier(iss.ref, 'IS', index + 1)}
                   </td>
@@ -2542,8 +2896,7 @@ export const IssuesView: React.FC<{
                       {iss.title}
                     </div>
                     <div className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
-                      <span className="font-mono-tabular">{iss.auditRef}</span> ·{' '}
-                      {iss.auditTitle}
+                      <span className="font-mono-tabular">{iss.auditRef}</span> · {iss.auditTitle}
                     </div>
                   </td>
                   <td className="py-3.5 px-4 align-top">
@@ -2563,8 +2916,18 @@ export const IssuesView: React.FC<{
                     <div className="font-medium text-slate-900 dark:text-purple-50">{iss.owner}</div>
                     <div className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">{iss.ownerUnit}</div>
                   </td>
-                  <td className="py-3.5 px-4 align-top text-slate-700 dark:text-purple-200 whitespace-nowrap">
-                    {iss.originalDue}
+                  <td className="py-3.5 px-4 align-top whitespace-nowrap">
+                    <div className="w-24">
+                      <div className="text-xs font-semibold text-slate-800 dark:text-purple-100">
+                        {iss.status === 'Closed' ? 100 : iss.progress ?? 0}%
+                      </div>
+                      <div className="w-full h-1.5 bg-slate-200 dark:bg-white/10 rounded-full overflow-hidden mt-1">
+                        <div
+                          className="h-full bg-[#492785] dark:bg-purple-400 rounded-full"
+                          style={{ width: `${iss.status === 'Closed' ? 100 : iss.progress ?? 0}%` }}
+                        />
+                      </div>
+                    </div>
                   </td>
                   <td className="py-3.5 px-4 align-top whitespace-nowrap">
                     <div className="font-medium text-slate-900 dark:text-purple-50">{iss.currentDue}</div>
@@ -2580,58 +2943,38 @@ export const IssuesView: React.FC<{
                     </div>
                   </td>
                   <td className="py-3.5 px-4 align-top">
-                    {iss.status === 'Overdue' ? (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-100 text-[#B93829]">
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#B93829]" />
-                        Overdue
-                      </span>
-                    ) : iss.status === 'Extension requested' ? (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-900 dark:text-amber-200">
-                        <span className="w-1.5 h-1.5 rounded-full bg-amber-700" />
-                        Extension requested
-                      </span>
-                    ) : iss.status === 'For validation' ? (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#DCE8FB] text-[#1D4ED8]">
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#1D4ED8]" />
-                        For validation
-                      </span>
-                    ) : iss.status === 'Closed' ? (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#DCEFE2] text-[#1E6339]">
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#1E6339]" />
-                        Closed
-                      </span>
-                    ) : iss.status === 'Open' ? (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-purple-100/55 dark:bg-white/[0.08] text-slate-700 dark:text-purple-200 border border-slate-200/85 dark:border-purple-300/15">
-                        <span className="w-1.5 h-1.5 rounded-full bg-slate-500" />
-                        Open
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#E4DDF8] dark:bg-purple-500/25 text-[#492785] dark:text-purple-300">
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#492785]" />
-                        In progress
-                      </span>
+                    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-semibold whitespace-nowrap ${getStatusBadgeClasses(iss.status)}`}>
+                      {iss.status}
+                    </span>
+                    {iss.pendingRequest?.status === 'Pending' && (
+                      <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 mt-1">
+                        Pending {iss.pendingRequest.kind}
+                      </div>
                     )}
                   </td>
-                  <td className="py-3.5 px-4 align-top text-xs text-slate-700 dark:text-purple-200 break-all">
-                    {iss.addedBy || '—'}
-                  </td>
-                  <td className="py-3.5 px-4 align-top text-xs text-slate-700 dark:text-purple-200 break-all">
-                    {iss.modifiedBy || '—'}
-                  </td>
                   <td className="py-3.5 px-4 align-top text-xs text-slate-600 dark:text-purple-200/80 whitespace-nowrap">
-                    {formatAuditDate(iss.modifiedAt)}
+                    <div>{iss.modifiedBy || iss.addedBy || '—'}</div>
+                    <div className="text-[11px] text-slate-500 dark:text-purple-300/65">{formatAuditDate(iss.modifiedAt)}</div>
                   </td>
                   <td className="py-3.5 pl-4 align-top text-right">
                     <button
                       type="button"
                       onClick={() => {
                         setIssueModalStep(0);
+                        setActionMode(AWAITING_CLOSURE_STATUSES.includes(iss.status) ? 'closure' : 'progress');
                         setSelectedIssue(iss);
+                        setProgressInput(iss.progress ?? 0);
+                        setProgressNote('');
                         setExtensionDate(toDateInputValue(iss.currentDue));
                         setExtensionReason('');
                         setClosureRemarks('');
+                        setClosureAttachment('');
+                        setReassignOwnerKey('');
+                        setReassignReason('');
+                        setReviewComment('');
+                        setIssueNotice(null);
                       }}
-                      className="px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 text-slate-800 dark:text-purple-100 border border-slate-300/90 dark:border-purple-300/25 rounded text-xs font-semibold cursor-pointer"
+                      className="px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 text-slate-800 dark:text-purple-100 border border-slate-300/90 dark:border-purple-300/25 rounded text-xs font-semibold cursor-pointer whitespace-nowrap"
                     >
                       Manage
                     </button>
@@ -2641,9 +2984,9 @@ export const IssuesView: React.FC<{
 
               {displayed.length === 0 && (
                 <tr>
-                  <td colSpan={11} className="py-12 text-center text-xs text-slate-500 dark:text-purple-300/75">
+                  <td colSpan={9} className="py-12 text-center text-xs text-slate-500 dark:text-purple-300/75">
                     {issues.length === 0
-                      ? 'No audit issues currently registered. Issues will appear here when findings are raised during fieldwork and reporting.'
+                      ? 'No audit issues currently registered. Approved final audit reports release findings into this register.'
                       : 'No issues match the selected filter.'}
                   </td>
                 </tr>
@@ -2653,166 +2996,568 @@ export const IssuesView: React.FC<{
         </div>
       </div>
 
-      {/* Modal: Manage Issue (Extension / Evidence Validation & Closure) */}
-      {selectedIssue && (() => {
+      {/* Modal: Manage Issue (Progress, Reassignment, Extension, 4-Step Closure & Contest) */}
+      {liveSelectedIssue && (() => {
+        const meta = resolveIssueMeta(liveSelectedIssue);
+        const currentStepIndex = ISSUE_CLOSURE_STEPS.findIndex((s) => s.key === liveSelectedIssue.status);
+        const isClosed = liveSelectedIssue.status === 'Closed';
+        const isReturnedOrRejected =
+          liveSelectedIssue.status === 'Returned by auditor' ||
+          liveSelectedIssue.status === 'Rejected by engagement lead';
+
         const issueSections: FormSectionDef[] = [
           {
             id: 'overview',
-            label: 'Issue Overview',
-            description: 'Review issue classification, action owner, and agreed remediation plan.',
+            label: 'Issue Overview & Closure Stepper',
+            description: 'Inspect remediation ownership, escalation contacts, and the 4-step closure workflow.',
           },
           {
             id: 'remediation',
-            label: 'Dates & Remediation',
-            description: 'Manage target due-date extensions or validate remediation evidence to close the issue.',
+            label: 'Actions & Closure Review',
+            description: 'Record progress, request extensions/reassignment, or complete closure sign-off.',
           },
           {
             id: 'trail',
-            label: 'Audit Trail',
-            description: 'Inspect modification history, latest extension rationale, and closure validation records.',
+            label: 'Timeline & Audit Trail',
+            description: 'Inspect chronological remediation updates, requests, and closure decisions.',
           },
         ];
 
         return (
           <SectionedModalForm
-            title={selectedIssue.title}
-            subtitle={`${selectedIssue.ref} · ${selectedIssue.auditRef} · Status: ${selectedIssue.status}`}
+            title={liveSelectedIssue.title}
+            subtitle={`${liveSelectedIssue.ref} · ${liveSelectedIssue.auditRef} · Status: ${liveSelectedIssue.status}`}
             sections={issueSections}
             currentStep={issueModalStep}
             onStepChange={setIssueModalStep}
-            onClose={() => setSelectedIssue(null)}
+            onClose={() => {
+              setIssueNotice(null);
+              setSelectedIssue(null);
+            }}
             cancelLabel="Close"
+            maxWidthClass="max-w-2xl"
           >
+            {issueNotice && (
+              <div className="mb-3 px-3.5 py-2 rounded-md bg-emerald-50/90 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-400/25 text-xs text-emerald-900 dark:text-emerald-200">
+                {issueNotice}
+              </div>
+            )}
+
             {issueModalStep === 0 && (
-              <div className="divide-y divide-slate-200/70 dark:divide-purple-300/10 border border-slate-200/80 dark:border-purple-300/15 rounded-lg bg-purple-50/40 dark:bg-white/[0.03]">
-                <div className="px-3.5 py-2.5 flex items-start justify-between gap-4">
-                  <span className="text-slate-500 dark:text-purple-300/75 font-medium shrink-0">Issue &amp; Audit Ref</span>
-                  <span className="font-mono-tabular font-semibold text-slate-900 dark:text-purple-50 text-right">
-                    {selectedIssue.ref} · {selectedIssue.auditRef}
-                  </span>
+              <div className="space-y-4">
+                {/* 4-Step Closure Stepper */}
+                <div className="p-3.5 rounded-lg border border-slate-200/80 dark:border-purple-300/15 bg-white/70 dark:bg-white/[0.03] space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-slate-900 dark:text-purple-50">
+                      4-Step Closure Workflow
+                    </span>
+                    <span className="font-semibold text-[#492785] dark:text-purple-300">
+                      {isClosed ? 'Closed ✓' : liveSelectedIssue.status}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {ISSUE_CLOSURE_STEPS.map((step, idx) => {
+                      const done = isClosed || (currentStepIndex >= 0 && idx < currentStepIndex);
+                      const active = !isClosed && currentStepIndex === idx;
+                      return (
+                        <div
+                          key={step.key}
+                          className={`p-2 rounded-md border text-[11px] ${
+                            done
+                              ? 'bg-emerald-50/80 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/25 text-emerald-900 dark:text-emerald-200'
+                              : active
+                              ? 'bg-[#E4DDF8]/80 dark:bg-purple-500/25 border-[#492785]/40 text-[#492785] dark:text-purple-100 font-semibold'
+                              : 'bg-white/60 dark:bg-white/[0.02] border-slate-200/80 dark:border-purple-300/15 text-slate-500 dark:text-purple-300/70'
+                          }`}
+                        >
+                          <div>{step.label}</div>
+                          <div className="text-[10px] mt-0.5 opacity-80">
+                            {done ? 'Cleared' : active ? 'Current gate' : 'Pending'}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
-                <div className="px-3.5 py-2.5 flex items-start justify-between gap-4">
-                  <span className="text-slate-500 dark:text-purple-300/75 font-medium shrink-0">Current Status</span>
-                  <span className="font-semibold text-slate-900 dark:text-purple-50 text-right">
-                    {selectedIssue.status} ({selectedIssue.severity})
-                  </span>
-                </div>
-                <div className="px-3.5 py-2.5 flex items-start justify-between gap-4">
-                  <span className="text-slate-500 dark:text-purple-300/75 font-medium shrink-0">Action Owner</span>
-                  <span className="font-semibold text-slate-900 dark:text-purple-50 text-right">
-                    {selectedIssue.owner} ({selectedIssue.ownerUnit})
-                  </span>
-                </div>
-                <div className="px-3.5 py-2.5 space-y-1">
-                  <span className="block text-slate-500 dark:text-purple-300/75 font-medium">Agreed Action Plan</span>
-                  <p className="text-slate-800 dark:text-purple-100 leading-relaxed">
-                    {selectedIssue.actionPlanSummary || '—'}
-                  </p>
+
+                <div className="divide-y divide-slate-200/70 dark:divide-purple-300/10 border border-slate-200/80 dark:border-purple-300/15 rounded-lg bg-purple-50/40 dark:bg-white/[0.03] text-xs">
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-4">
+                    <span className="text-slate-500 dark:text-purple-300/75 font-medium">Remediation Progress</span>
+                    <span className="font-semibold tabular-nums text-slate-900 dark:text-purple-50">
+                      {isClosed ? 100 : liveSelectedIssue.progress ?? 0}%
+                    </span>
+                  </div>
+                  <div className="px-3.5 py-2.5 flex items-start justify-between gap-4">
+                    <span className="text-slate-500 dark:text-purple-300/75 font-medium shrink-0">Action Owner</span>
+                    <span className="font-semibold text-slate-900 dark:text-purple-50 text-right">
+                      {liveSelectedIssue.owner} ({liveSelectedIssue.ownerUnit})
+                    </span>
+                  </div>
+                  <div className="px-3.5 py-2.5 flex items-start justify-between gap-4">
+                    <span className="text-slate-500 dark:text-purple-300/75 font-medium shrink-0">
+                      Auditee Head / Monitor / Lead
+                    </span>
+                    <span className="text-slate-800 dark:text-purple-100 text-right">
+                      {meta.auditeeHead || 'Direct to IA'} · Monitor: {meta.monitor} · Lead: {meta.approver}
+                    </span>
+                  </div>
+                  <div className="px-3.5 py-2.5 flex items-start justify-between gap-4">
+                    <span className="text-slate-500 dark:text-purple-300/75 font-medium shrink-0">Escalation Contact</span>
+                    <span className="text-slate-800 dark:text-purple-100 text-right">{meta.escalation}</span>
+                  </div>
+                  <div className="px-3.5 py-2.5 space-y-1">
+                    <span className="block text-slate-500 dark:text-purple-300/75 font-medium">Agreed Action Plan</span>
+                    <p className="text-slate-800 dark:text-purple-100 leading-relaxed">
+                      {liveSelectedIssue.actionPlanSummary || '—'}
+                    </p>
+                  </div>
                 </div>
               </div>
             )}
 
             {issueModalStep === 1 && (
-              <div className="space-y-4">
+              <div className="space-y-4 text-xs">
                 <div className="divide-y divide-slate-200/70 dark:divide-purple-300/10 border border-slate-200/80 dark:border-purple-300/15 rounded-lg bg-white/60 dark:bg-white/[0.03]">
-                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-4">
-                    <span className="text-slate-500 dark:text-purple-300/75 font-medium">Original Due Date</span>
-                    <span className="font-semibold tabular-nums text-slate-900 dark:text-purple-50">{selectedIssue.originalDue}</span>
-                  </div>
-                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-4">
-                    <span className="text-slate-500 dark:text-purple-300/75 font-medium">Current Target Due Date</span>
+                  <div className="px-3.5 py-2 flex items-center justify-between gap-4">
+                    <span className="text-slate-500 dark:text-purple-300/75 font-medium">Original → Current Due</span>
                     <span className="font-semibold tabular-nums text-slate-900 dark:text-purple-50">
-                      {selectedIssue.currentDue} ({selectedIssue.extensionCount} extensions)
+                      {liveSelectedIssue.originalDue} → {liveSelectedIssue.currentDue} ({liveSelectedIssue.extensionCount} ext.)
                     </span>
                   </div>
-                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-4">
+                  <div className="px-3.5 py-2 flex items-center justify-between gap-4">
                     <span className="text-slate-500 dark:text-purple-300/75 font-medium">Timeline Standing</span>
-                    <span className="font-medium text-slate-800 dark:text-purple-100">{selectedIssue.daysStatus}</span>
+                    <span className="font-medium text-slate-800 dark:text-purple-100">{liveSelectedIssue.daysStatus}</span>
                   </div>
                 </div>
 
-                {selectedIssue.status !== 'Closed' ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="p-3.5 rounded-lg border border-slate-200/85 dark:border-purple-300/15 bg-white/65 dark:bg-white/[0.03] space-y-2.5">
-                      <label className="block font-semibold text-slate-800 dark:text-purple-100">
-                        Grant Due-Date Extension
-                      </label>
-                      <input
-                        type="date"
-                        min={toDateInputValue(selectedIssue.currentDue) || undefined}
-                        value={extensionDate}
-                        onChange={(e) => setExtensionDate(e.target.value)}
-                        className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
-                      />
-                      <textarea
-                        rows={2}
-                        maxLength={1000}
-                        value={extensionReason}
-                        onChange={(e) => setExtensionReason(e.target.value)}
-                        placeholder="Explain why the current due date cannot be met."
-                        className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
-                      />
-                      <button
-                        type="button"
-                        disabled={
-                          !extensionDate ||
-                          extensionDate <= toDateInputValue(selectedIssue.currentDue) ||
-                          !extensionReason.trim()
-                        }
-                        onClick={() => handleGrantExtension(selectedIssue)}
-                        className="w-full px-3 py-1.5 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded font-semibold text-slate-800 dark:text-purple-100 hover:bg-purple-50/70 dark:hover:bg-white/10 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                      >
-                        Extend Due Date
-                      </button>
+                {/* Pending Reassignment / Extension Decision Banner */}
+                {liveSelectedIssue.pendingRequest?.status === 'Pending' && (
+                  <div className="p-3.5 rounded-lg border border-amber-300/80 dark:border-amber-400/30 bg-amber-50/85 dark:bg-amber-500/10 space-y-2">
+                    <div className="font-bold text-amber-950 dark:text-amber-200">
+                      Pending {liveSelectedIssue.pendingRequest.kind === 'extension' ? 'Extension Request' : 'Reassignment Request'}
                     </div>
-
-                    <div className="p-3.5 rounded-lg border border-slate-200/85 dark:border-purple-300/15 bg-white/65 dark:bg-white/[0.03] space-y-2.5">
-                      <label className="block font-semibold text-slate-800 dark:text-purple-100">
-                        Closure Evidence / Validation Note
-                      </label>
-                      <textarea
-                        rows={4}
-                        maxLength={2000}
-                        value={closureRemarks}
-                        onChange={(e) => setClosureRemarks(e.target.value)}
-                        placeholder="Reference the evidence reviewed and record the validation outcome."
-                        className="w-full px-2.5 py-1.5 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded"
-                      />
+                    <div className="text-amber-900 dark:text-amber-100">
+                      Requested by <strong>{liveSelectedIssue.pendingRequest.requestedBy}</strong> ({liveSelectedIssue.pendingRequest.requestedAt}):{' '}
+                      {liveSelectedIssue.pendingRequest.kind === 'extension'
+                        ? `New due date ${liveSelectedIssue.pendingRequest.requestedDate}`
+                        : `Transfer to ${liveSelectedIssue.pendingRequest.requestedOwner} (${liveSelectedIssue.pendingRequest.requestedUnit})`}
+                    </div>
+                    <div className="text-amber-900/90 dark:text-amber-200/90">
+                      Reason: {liveSelectedIssue.pendingRequest.reason}
+                    </div>
+                    <div className="flex flex-wrap gap-2 pt-1">
                       <button
                         type="button"
-                        disabled={!closureRemarks.trim()}
-                        onClick={() => handleValidateClose(selectedIssue)}
-                        className="w-full px-3 py-1.5 bg-teal-700 hover:bg-teal-800 text-white rounded font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                        onClick={() => handleDecidePendingRequest(liveSelectedIssue, true)}
+                        className="px-3 py-1.5 rounded bg-[#492785] hover:bg-[#3b1f6b] text-white font-semibold cursor-pointer whitespace-nowrap"
                       >
-                        Validate evidence &amp; close issue
+                        Approve request
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDecidePendingRequest(liveSelectedIssue, false)}
+                        className="px-3 py-1.5 rounded border border-slate-300 dark:border-purple-300/25 bg-white dark:bg-[#24193E] text-slate-800 dark:text-purple-100 font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        Decline request
                       </button>
                     </div>
                   </div>
+                )}
+
+                {/* Active Closure Gate Review Box */}
+                {!isClosed && (AWAITING_CLOSURE_STATUSES.includes(liveSelectedIssue.status) || isReturnedOrRejected) && (
+                  <div className="p-3.5 rounded-lg border border-[#492785]/35 dark:border-purple-400/30 bg-purple-50/70 dark:bg-purple-500/10 space-y-2.5">
+                    <div className="font-bold text-[#492785] dark:text-purple-200">
+                      Closure Gate Actions — Current Gate: {liveSelectedIssue.status}
+                    </div>
+                    {liveSelectedIssue.evidenceNote && (
+                      <div className="p-2.5 rounded bg-white/80 dark:bg-white/[0.04] border border-slate-200/80 dark:border-purple-300/15 text-slate-700 dark:text-purple-100">
+                        <strong>Submitted evidence:</strong> {liveSelectedIssue.evidenceNote}
+                      </div>
+                    )}
+                    <textarea
+                      rows={2}
+                      value={reviewComment}
+                      onChange={(e) => setReviewComment(e.target.value)}
+                      placeholder="Review remarks, verification notes, or return reason..."
+                      className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
+                    />
+                    <div className="flex flex-wrap gap-2">
+                      {liveSelectedIssue.status === 'For auditee head approval' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleClosureDecision(
+                                liveSelectedIssue,
+                                'For auditor review',
+                                reviewComment.trim() || `Approved by Auditee Head (${actorName}) and forwarded to Internal Audit.`
+                              )
+                            }
+                            className="px-3 py-1.5 rounded bg-[#492785] hover:bg-[#3b1f6b] text-white font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Approve → Internal Audit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleClosureDecision(
+                                liveSelectedIssue,
+                                'In progress',
+                                reviewComment.trim() || `Returned to owner by Auditee Head (${actorName}).`
+                              )
+                            }
+                            className="px-3 py-1.5 rounded border border-amber-300 bg-amber-50 dark:bg-amber-500/15 text-amber-900 dark:text-amber-200 font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Return to owner
+                          </button>
+                        </>
+                      )}
+
+                      {(liveSelectedIssue.status === 'For auditor review' || liveSelectedIssue.status === 'For validation') && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleClosureDecision(
+                                liveSelectedIssue,
+                                'For engagement lead approval',
+                                reviewComment.trim() || `Evidence verified by reviewing auditor (${actorName}); endorsed to engagement lead.`
+                              )
+                            }
+                            className="px-3 py-1.5 rounded bg-[#492785] hover:bg-[#3b1f6b] text-white font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Endorse to engagement lead
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleClosureDecision(
+                                liveSelectedIssue,
+                                'Returned by auditor',
+                                reviewComment.trim() || `Returned to auditee by reviewing auditor (${actorName}).`
+                              )
+                            }
+                            className="px-3 py-1.5 rounded border border-amber-300 bg-amber-50 dark:bg-amber-500/15 text-amber-900 dark:text-amber-200 font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Return to auditee
+                          </button>
+                        </>
+                      )}
+
+                      {liveSelectedIssue.status === 'For engagement lead approval' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleClosureDecision(
+                                liveSelectedIssue,
+                                'Closed',
+                                reviewComment.trim() || liveSelectedIssue.evidenceNote || `Closure approved by Engagement Lead (${actorName}).`
+                              )
+                            }
+                            className="px-3 py-1.5 rounded bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Approve closure
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleClosureDecision(
+                                liveSelectedIssue,
+                                'Rejected by engagement lead',
+                                reviewComment.trim() || `Rejected by engagement lead (${actorName}).`
+                              )
+                            }
+                            className="px-3 py-1.5 rounded border border-rose-300 bg-rose-50 dark:bg-rose-500/15 text-rose-900 dark:text-rose-200 font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Reject
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleClosureDecision(
+                                liveSelectedIssue,
+                                'For independent review',
+                                reviewComment.trim() || `Referred to Independent Review by Engagement Lead (${actorName}).`
+                              )
+                            }
+                            className="px-3 py-1.5 rounded border border-slate-300 dark:border-purple-300/25 bg-white dark:bg-[#24193E] text-slate-800 dark:text-purple-100 font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Refer to independent review
+                          </button>
+                        </>
+                      )}
+
+                      {liveSelectedIssue.status === 'For independent review' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleClosureDecision(
+                                liveSelectedIssue,
+                                'Closed',
+                                reviewComment.trim() || liveSelectedIssue.evidenceNote || `Closure accepted by Independent Reviewer (${actorName}).`
+                              )
+                            }
+                            className="px-3 py-1.5 rounded bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Accept closure &amp; close
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleClosureDecision(
+                                liveSelectedIssue,
+                                'In progress',
+                                reviewComment.trim() || `Rejection upheld by Independent Reviewer (${actorName}); returned to remediation.`
+                              )
+                            }
+                            className="px-3 py-1.5 rounded border border-rose-300 bg-rose-50 dark:bg-rose-500/15 text-rose-900 dark:text-rose-200 font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Uphold rejection
+                          </button>
+                        </>
+                      )}
+
+                      {isReturnedOrRejected && !liveSelectedIssue.contested && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleClosureDecision(
+                              liveSelectedIssue,
+                              'For independent review',
+                              reviewComment.trim() || `Owner contested "${liveSelectedIssue.status}" and escalated to Independent Review.`,
+                              { contested: true }
+                            )
+                          }
+                          className="px-3 py-1.5 rounded bg-[#492785] hover:bg-[#3b1f6b] text-white font-semibold cursor-pointer whitespace-nowrap"
+                        >
+                          Contest decision → Independent review
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {!isClosed ? (
+                  <div className="p-3.5 rounded-lg border border-slate-200/85 dark:border-purple-300/15 bg-white/65 dark:bg-white/[0.03] space-y-3">
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        { id: 'progress', label: 'Status update' },
+                        { id: 'closure', label: 'Submit for closure' },
+                        { id: 'extension', label: 'Request extension' },
+                        { id: 'reassign', label: 'Request reassignment' },
+                      ].map((mode) => (
+                        <button
+                          key={mode.id}
+                          type="button"
+                          onClick={() => setActionMode(mode.id as typeof actionMode)}
+                          className={`px-2.5 py-1 rounded-md border font-semibold cursor-pointer whitespace-nowrap ${
+                            actionMode === mode.id
+                              ? 'bg-[#492785] text-white border-[#492785]'
+                              : 'bg-white/80 dark:bg-white/[0.04] text-slate-700 dark:text-purple-200 border-slate-300/90 dark:border-purple-300/20'
+                          }`}
+                        >
+                          {mode.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {actionMode === 'progress' && (
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-3">
+                          <label className="font-semibold text-slate-800 dark:text-purple-100">
+                            Completion Progress (%)
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              step={5}
+                              value={progressInput}
+                              onChange={(e) => setProgressInput(Number(e.target.value))}
+                              className="w-36 accent-[#492785]"
+                            />
+                            <span className="font-mono-tabular font-bold w-10 text-right text-slate-900 dark:text-purple-50">
+                              {progressInput}%
+                            </span>
+                          </div>
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={progressNote}
+                          onChange={(e) => setProgressNote(e.target.value)}
+                          placeholder="Describe remediation milestones completed or blockers..."
+                          className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
+                        />
+                        <button
+                          type="button"
+                          disabled={!progressNote.trim()}
+                          onClick={() => handleStatusUpdate(liveSelectedIssue)}
+                          className="px-3.5 py-1.5 rounded bg-[#492785] hover:bg-[#3b1f6b] text-white font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          Save status update
+                        </button>
+                      </div>
+                    )}
+
+                    {actionMode === 'closure' && (
+                      <div className="space-y-2.5">
+                        <textarea
+                          rows={3}
+                          value={closureRemarks}
+                          onChange={(e) => setClosureRemarks(e.target.value)}
+                          placeholder="Summarize implemented control fix and evidence reference..."
+                          className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
+                        />
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-slate-300/90 dark:border-purple-300/25 bg-white/90 dark:bg-[#24193E]/90 text-slate-800 dark:text-purple-100 font-semibold cursor-pointer">
+                            <span>{closureAttachment ? closureAttachment : 'Attach evidence file'}</span>
+                            <input
+                              type="file"
+                              className="sr-only"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (f) setClosureAttachment(f.name);
+                              }}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            disabled={!closureRemarks.trim()}
+                            onClick={() => handleSubmitForClosure(liveSelectedIssue)}
+                            className="px-3.5 py-1.5 rounded bg-teal-700 hover:bg-teal-800 text-white font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            Submit for closure sign-off
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {actionMode === 'extension' && (
+                      <div className="space-y-2.5">
+                        <input
+                          type="date"
+                          min={toDateInputValue(liveSelectedIssue.currentDue) || undefined}
+                          value={extensionDate}
+                          onChange={(e) => setExtensionDate(e.target.value)}
+                          className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
+                        />
+                        <textarea
+                          rows={2}
+                          value={extensionReason}
+                          onChange={(e) => setExtensionReason(e.target.value)}
+                          placeholder="Explain why the current target date needs extension..."
+                          className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
+                        />
+                        <button
+                          type="button"
+                          disabled={
+                            !extensionDate ||
+                            (Boolean(toDateInputValue(liveSelectedIssue.currentDue)) &&
+                              extensionDate <= toDateInputValue(liveSelectedIssue.currentDue)) ||
+                            !extensionReason.trim()
+                          }
+                          onClick={() => handleRequestExtension(liveSelectedIssue)}
+                          className="px-3.5 py-1.5 rounded bg-[#492785] hover:bg-[#3b1f6b] text-white font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          Submit extension request
+                        </button>
+                      </div>
+                    )}
+
+                    {actionMode === 'reassign' && (
+                      <div className="space-y-2.5">
+                        <select
+                          value={reassignOwnerKey}
+                          onChange={(e) => setReassignOwnerKey(e.target.value)}
+                          className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
+                        >
+                          <option value="">Select target action owner &amp; unit</option>
+                          {auditeeDirectory.map((d) => {
+                            const val = `${d.head} (${d.unit})`;
+                            return (
+                              <option key={d.id || val} value={val}>
+                                {d.head} — {d.unit}{d.reportsTo ? ` (Reports to: ${d.reportsTo})` : ''}
+                              </option>
+                            );
+                          })}
+                        </select>
+                        <textarea
+                          rows={2}
+                          value={reassignReason}
+                          onChange={(e) => setReassignReason(e.target.value)}
+                          placeholder="Explain why remediation responsibility belongs to the proposed unit..."
+                          className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
+                        />
+                        <button
+                          type="button"
+                          disabled={!reassignOwnerKey || !reassignReason.trim()}
+                          onClick={() => handleRequestReassignment(liveSelectedIssue)}
+                          className="px-3.5 py-1.5 rounded bg-[#492785] hover:bg-[#3b1f6b] text-white font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          Submit reassignment request
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 ) : (
                   <div className="p-3 rounded-lg bg-emerald-50/80 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-400/25 text-emerald-900 dark:text-emerald-200">
-                    This issue has been validated and closed. Review the closure evidence note in the Audit Trail page.
+                    This issue has been validated and closed{liveSelectedIssue.closedAt ? ` on ${liveSelectedIssue.closedAt}` : ''}.
                   </div>
                 )}
               </div>
             )}
 
             {issueModalStep === 2 && (
-              <AuditTrailSection
-                summaryItems={[
-                  { label: 'Issue Reference', value: selectedIssue.ref },
-                  { label: 'Engagement Reference', value: selectedIssue.auditRef },
-                  { label: 'Current Status', value: selectedIssue.status },
-                  { label: 'Original → Current Due', value: `${selectedIssue.originalDue} → ${selectedIssue.currentDue}` },
-                  { label: 'Extensions Granted', value: `${selectedIssue.extensionCount}` },
-                ]}
-                trailItems={[
-                  { label: 'Created / Added By', value: selectedIssue.addedBy || '—' },
-                  { label: 'Last Modified By', value: selectedIssue.modifiedBy || '—' },
-                  { label: 'Last Modified Date', value: formatAuditDate(selectedIssue.modifiedAt) },
-                  { label: 'Latest Extension Reason', value: selectedIssue.extensionReason || 'None recorded' },
-                  { label: 'Closure Validation Note', value: selectedIssue.evidenceNote || 'Pending closure validation' },
-                ]}
-              />
+              <div className="space-y-4">
+                <AuditTrailSection
+                  summaryItems={[
+                    { label: 'Issue Reference', value: liveSelectedIssue.ref },
+                    { label: 'Engagement Reference', value: liveSelectedIssue.auditRef },
+                    { label: 'Current Status', value: liveSelectedIssue.status },
+                    { label: 'Original → Current Due', value: `${liveSelectedIssue.originalDue} → ${liveSelectedIssue.currentDue}` },
+                    { label: 'Extensions Granted', value: `${liveSelectedIssue.extensionCount}` },
+                  ]}
+                  trailItems={[
+                    { label: 'Created / Added By', value: liveSelectedIssue.addedBy || '—' },
+                    { label: 'Last Modified By', value: liveSelectedIssue.modifiedBy || '—' },
+                    { label: 'Last Modified Date', value: formatAuditDate(liveSelectedIssue.modifiedAt) },
+                    { label: 'Latest Extension Reason', value: liveSelectedIssue.extensionReason || 'None recorded' },
+                    { label: 'Closure Validation Note', value: liveSelectedIssue.evidenceNote || 'Pending closure validation' },
+                  ]}
+                />
+
+                <div className="border border-slate-200/80 dark:border-purple-300/15 rounded-lg p-3.5 bg-white/60 dark:bg-white/[0.02] space-y-2 text-xs">
+                  <div className="font-bold text-slate-900 dark:text-purple-50">
+                    Remediation &amp; Closure Timeline ({(liveSelectedIssue.updates ?? []).length})
+                  </div>
+                  {(liveSelectedIssue.updates ?? []).length === 0 ? (
+                    <p className="text-slate-500 dark:text-purple-300/75">
+                      No remediation or closure updates recorded yet.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-200/70 dark:divide-purple-300/10">
+                      {(liveSelectedIssue.updates ?? []).map((u) => (
+                        <div key={u.id} className="py-2">
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-purple-300/75">
+                            <strong className="text-slate-800 dark:text-purple-100">
+                              {u.by} ({u.role}) · {u.kind}
+                            </strong>
+                            <span>{u.at}</span>
+                          </div>
+                          <p className="text-slate-700 dark:text-purple-200 mt-0.5 leading-relaxed">
+                            {typeof u.progressPct === 'number' ? `[${u.progressPct}%] ` : ''}
+                            {u.note}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
             )}
           </SectionedModalForm>
         );
@@ -3272,7 +4017,7 @@ export const DEFAULT_SETUP_ITEMS = [
     description:
       'Verify user accounts, roles (System administrator, CAE, Audit Division Head, Audit Supervisor, reviewers, executives, committee members, and issue owners), and engagement/unit scopes before activating RBAC.',
     status: 'Done' as 'Done' | 'In progress' | 'To do',
-    summary: '13 active accounts · Enforcement: Simulated',
+    summary: 'Active accounts · Enforcement: Enforced',
     note: '',
     actionLabel: 'Open →',
     targetTab: 'access' as MainTabId,
@@ -3614,6 +4359,7 @@ const getMatrixValue = (row: MatrixRow, role: AppRoleDefinition): string => {
     }
   }
   const lower = role.name.trim().toLowerCase();
+  const capLower = row.capability.toLowerCase();
   if (lower === 'system administrator' || lower === 'admin' || lower.includes('system administrator')) {
     return typeof row.sysAdmin === 'string' ? row.sysAdmin : 'Full';
   }
@@ -3623,8 +4369,26 @@ const getMatrixValue = (row: MatrixRow, role: AppRoleDefinition): string => {
   if (lower.includes('audit division head') || lower.includes('audit manager')) {
     return typeof row.divHead === 'string' ? row.divHead : '—';
   }
-  if (lower.includes('audit supervisor') || lower.includes('supervising auditor') || lower.includes('independent reviewer')) {
+  if (lower.includes('independent reviewer')) {
+    if (capLower.includes('tier 1')) return 'Approve / Return';
+    if (capLower.includes('working papers')) return 'Review';
+    if (capLower.includes('annual audit plan') || capLower.includes('audit universe') || capLower.includes('final audit report')) return 'View';
     return typeof row.supervising === 'string' ? row.supervising : '—';
+  }
+  if (lower.includes('audit supervisor') || lower.includes('supervising auditor')) {
+    return typeof row.supervising === 'string' ? row.supervising : '—';
+  }
+  if (lower.includes('audit committee member')) {
+    if (capLower.includes('annual audit plan') || capLower.includes('final audit report') || capLower.includes('follow-up')) {
+      return 'View';
+    }
+    return '—';
+  }
+  if (lower.includes('executive viewer')) {
+    if (capLower.includes('annual audit plan') || capLower.includes('final audit report')) {
+      return 'View';
+    }
+    return '—';
   }
   if (lower.includes('audit-in-charge')) {
     return typeof row.inCharge === 'string' ? row.inCharge : '—';
@@ -3666,7 +4430,6 @@ export const DEFAULT_ROLE_PERMISSIONS_MATRIX: MatrixRow[] = [
 export const MasterDataSetupAccessView: React.FC<{
   tab: 'master-data' | 'setup' | 'access';
   currentUser: UserProfile;
-  onChangeUser: (u: UserProfile) => void;
   userProfiles: UserProfile[];
   canSimulateAccess: boolean;
   accessActive?: boolean;
@@ -3687,7 +4450,6 @@ export const MasterDataSetupAccessView: React.FC<{
 }> = ({
   tab,
   currentUser,
-  onChangeUser,
   userProfiles,
   canSimulateAccess,
   accessActive,
@@ -3817,23 +4579,15 @@ export const MasterDataSetupAccessView: React.FC<{
         const customOnly = roles.filter((r) => r.custom && r.name?.trim());
         setCustomRolesState(customOnly);
         if (!hasUserProfilesRef.current) {
-          const seen = new Set<string>();
-          const cleanRoles: AppRoleDefinition[] = [];
-          for (const role of roles) {
-            const cleanName = normalizeLegacyRoleLabel(role.name);
-            const key = cleanName.toLowerCase();
-            if (cleanName && !seen.has(key)) {
-              seen.add(key);
-              cleanRoles.push({ name: cleanName, ...(role.custom ? { custom: true } : {}) });
-            }
-          }
-          if (cleanRoles.length > 0) {
-            setRoleDefinitions(cleanRoles);
-            try {
-              localStorage.setItem('ams_master_app_roles', JSON.stringify(cleanRoles));
-            } catch {
-              // ignore
-            }
+          const savedNames = roles
+            .filter((r) => !r.custom && r.name?.trim())
+            .map((r) => normalizeLegacyRoleLabel(r.name));
+          const mergedRoles = mergeWithDefaultRoles(savedNames, customOnly);
+          setRoleDefinitions(mergedRoles);
+          try {
+            localStorage.setItem('ams_master_app_roles', JSON.stringify(mergedRoles));
+          } catch {
+            // ignore
           }
         }
       }
@@ -3917,8 +4671,8 @@ export const MasterDataSetupAccessView: React.FC<{
   // Sync access users and roleDefinitions whenever userProfiles from Supabase change
   useEffect(() => {
     if (userProfiles && userProfiles.length > 0) {
+      const profileRoleNames: string[] = [];
       const seenRoleLower = new Set<string>();
-      const derivedRoles: AppRoleDefinition[] = [];
 
       const dbUsers = userProfiles.map((p) => {
         const regEntry = savedRegistryRef.current[p.id] || savedRegistryRef.current[p.name.toLowerCase()];
@@ -3945,7 +4699,7 @@ export const MasterDataSetupAccessView: React.FC<{
           const lower = roleName.toLowerCase();
           if (!seenRoleLower.has(lower)) {
             seenRoleLower.add(lower);
-            derivedRoles.push({ name: roleName });
+            profileRoleNames.push(roleName);
           }
         });
 
@@ -3971,18 +4725,10 @@ export const MasterDataSetupAccessView: React.FC<{
         };
       });
 
-      // Merge any custom roles added in the UI that don't have users assigned yet
-      customRolesState.forEach((cr) => {
-        const lower = cr.name.trim().toLowerCase();
-        if (lower && !seenRoleLower.has(lower)) {
-          seenRoleLower.add(lower);
-          derivedRoles.push({ name: cr.name.trim(), custom: true });
-        }
-      });
-
-      setRoleDefinitions(derivedRoles);
+      const mergedRoles = mergeWithDefaultRoles(profileRoleNames, customRolesState);
+      setRoleDefinitions(mergedRoles);
       try {
-        localStorage.setItem('ams_master_app_roles', JSON.stringify(derivedRoles));
+        localStorage.setItem('ams_master_app_roles', JSON.stringify(mergedRoles));
       } catch {
         // ignore
       }
@@ -4637,21 +5383,21 @@ export const MasterDataSetupAccessView: React.FC<{
   };
 
   const handleResetRoles = () => {
-    const profileRoles: AppRoleDefinition[] = [];
+    const profileRoleNames: string[] = [];
     const seen = new Set<string>();
     userProfiles.forEach((p) => {
       const raw = resolveAuditRoleLabel(p.headerSubtitle, p.roleTitle);
       raw.split(',').map((part) => normalizeLegacyRoleLabel(part)).filter(Boolean).forEach((name) => {
         if (!seen.has(name.toLowerCase())) {
           seen.add(name.toLowerCase());
-          profileRoles.push({ name });
+          profileRoleNames.push(name);
         }
       });
     });
-    const next = profileRoles.length > 0 ? profileRoles : DEFAULT_ROLE_DEFINITIONS;
+    const next = mergeWithDefaultRoles(profileRoleNames, []);
     setCustomRolesState([]);
     persistRoleDefinitions(next);
-    notifyAccess('success', 'Role definitions synced to active user profile roles.');
+    notifyAccess('success', 'Restored all 11 built-in system roles and synced active user profile roles.');
   };
 
   const handleResetMatrix = () => {
@@ -5314,18 +6060,47 @@ export const MasterDataSetupAccessView: React.FC<{
     setShowAddUserForm(false);
   };
 
+  const getConnectedRoleDefaults = (roleName: string) => {
+    const norm = normalizeRole(roleName);
+    const isPriv = isSystemAdminRole(roleName) || norm === 'System administrator';
+    const isAuditee = isAuditeeRole(roleName);
+    const scope = isPriv || norm === 'Chief Audit Executive'
+      ? 'Full access'
+      : norm === 'Audit Committee Member' || norm === 'Executive Viewer'
+      ? 'Board & executive oversight (read-only)'
+      : isAuditee
+      ? 'Assigned business unit remediation'
+      : 'Assigned engagements';
+    return { norm, isPriv, isAuditee, scope };
+  };
+
+  const GENERIC_DEFAULT_SCOPES = new Set([
+    '',
+    'full access',
+    'assigned engagements',
+    'assigned business unit remediation',
+    'board & executive oversight (read-only)',
+    'internal audit operations',
+    'business unit operations',
+  ]);
+
   const handleUpdateUserRole = (userId: string, newRole: string) => {
-    const accessRole = normalizeRole(newRole);
+    const { norm: accessRole, isPriv, isAuditee, scope: defaultScope } = getConnectedRoleDefaults(newRole);
     const targetUser = accessUsers.find((u) => u.id === userId);
-    const department = isAuditeeRole(newRole)
-      ? (targetUser?.scope || 'Business Unit')
+    const currentScope = (targetUser?.scope || '').trim();
+    const resolvedScope = GENERIC_DEFAULT_SCOPES.has(currentScope.toLowerCase()) ? defaultScope : currentScope;
+    const department = isAuditee
+      ? (resolvedScope || 'Business Unit')
       : 'Internal Audit';
+    const isPrivileged = isPriv;
     const updatedUsers = accessUsers.map((item) =>
       item.id === userId
         ? {
             ...item,
             roles: [newRole],
             title: `${newRole} · ${department}`,
+            scope: resolvedScope,
+            isPrivileged,
             lastModified: new Date().toISOString().slice(0, 10),
           }
         : item
@@ -5336,7 +6111,6 @@ export const MasterDataSetupAccessView: React.FC<{
       const canApproveHead = accessRole === 'Chief Audit Executive' || accessRole === 'System administrator';
       const canApproveIndependent = ['Audit Division Head', 'Audit Supervisor', 'Independent Reviewer'].includes(accessRole);
       const canApproveCAE = accessRole === 'Chief Audit Executive';
-      const isPrivileged = Boolean((targetUser as any).isPrivileged) || isSystemAdminRole(newRole) || accessRole === 'System administrator';
 
       onUpdateUserProfile({
         id: userId,
@@ -6213,14 +6987,22 @@ export const MasterDataSetupAccessView: React.FC<{
                     <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                       Role / Position *
                     </label>
-                    <input
-                      type="text"
+                    <select
                       required
                       value={auditorFormRole}
                       onChange={(e) => setAuditorFormRole(e.target.value)}
-                      placeholder="e.g. Audit Division Head"
                       className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
-                    />
+                    >
+                      {auditorFormRole && !roleDefinitions.some((r) => r.name === auditorFormRole) && (
+                        <option value={auditorFormRole}>{auditorFormRole}</option>
+                      )}
+                      {roleDefinitions.map(({ name }) => (
+                        <option key={name} value={name}>{name}</option>
+                      ))}
+                    </select>
+                    <p className="text-[10.5px] text-slate-500 dark:text-purple-300/75 mt-1">
+                      {getRoleAuthorityInfo(auditorFormRole).description}
+                    </p>
                   </div>
                   <div>
                     <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
@@ -6864,6 +7646,56 @@ export const MasterDataSetupAccessView: React.FC<{
                 <div className="space-y-3.5">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                      Quick Lookup from Directory <span className="text-slate-400 dark:text-purple-300/55 font-normal">(optional — auto-fills name, email, role &amp; scope)</span>
+                    </label>
+                    <select
+                      value=""
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (!val) return;
+                        if (val.startsWith('auditor:')) {
+                          const idx = Number(val.replace('auditor:', ''));
+                          const aud = auditorsList[idx];
+                          if (aud) {
+                            setNewUserName(aud.name);
+                            setNewUserEmail(aud.email);
+                            const matched = roleDefinitions.find((r) => r.name.toLowerCase() === aud.role.toLowerCase());
+                            const nextRole = matched?.name || aud.role || 'Auditor';
+                            setNewUserRole(nextRole);
+                            setNewUserScope(getConnectedRoleDefaults(nextRole).scope);
+                            setNewUserFormError('');
+                            setNewUserNameError('');
+                          }
+                        } else if (val.startsWith('auditee:')) {
+                          const idx = Number(val.replace('auditee:', ''));
+                          const dir = auditeeDirectory[idx];
+                          if (dir) {
+                            setNewUserName(dir.head);
+                            setNewUserEmail(dir.email);
+                            setNewUserRole('Issue Owner (auditee)');
+                            setNewUserScope(dir.unit);
+                            setNewUserFormError('');
+                            setNewUserNameError('');
+                          }
+                        }
+                      }}
+                      className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+                    >
+                      <option value="">Select from Auditors or Auditee directory (optional)...</option>
+                      {auditorsList.filter((a) => a.isActive !== false).map((a, idx) => (
+                        <option key={`dir-auditor-${idx}-${a.email}`} value={`auditor:${idx}`}>
+                          Auditor: {a.name} — {a.role} ({a.email})
+                        </option>
+                      ))}
+                      {auditeeDirectory.filter((d) => d.isActive !== false).map((d, idx) => (
+                        <option key={`dir-auditee-${idx}-${d.unit}`} value={`auditee:${idx}`}>
+                          Auditee: {d.head} — {d.unit} ({d.email})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-purple-200 mb-1">
                       Full name *
                     </label>
                     <input
@@ -6913,7 +7745,14 @@ export const MasterDataSetupAccessView: React.FC<{
                       </label>
                       <select
                         value={newUserRole}
-                        onChange={(e) => { setNewUserRole(e.target.value); setNewUserFormError(''); }}
+                        onChange={(e) => {
+                          const nextRole = e.target.value;
+                          setNewUserRole(nextRole);
+                          if (GENERIC_DEFAULT_SCOPES.has(newUserScope.trim().toLowerCase())) {
+                            setNewUserScope(getConnectedRoleDefaults(nextRole).scope);
+                          }
+                          setNewUserFormError('');
+                        }}
                         className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
                       >
                         {roleDefinitions.map(({ name }) => (
@@ -6923,17 +7762,24 @@ export const MasterDataSetupAccessView: React.FC<{
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                        Scope
+                        Scope <span className="text-[10.5px] font-normal text-slate-400">(auto-filled by role)</span>
                       </label>
                       <input
                         type="text"
                         autoComplete="off"
                         value={newUserScope}
                         onChange={(e) => { setNewUserScope(e.target.value); setNewUserFormError(''); }}
-                        placeholder="Assigned engagements"
+                        placeholder={getConnectedRoleDefaults(newUserRole).scope}
                         className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
                       />
                     </div>
+                  </div>
+                  <div className="px-3 py-2 rounded-md bg-purple-50/75 dark:bg-purple-500/10 border border-purple-200/75 dark:border-purple-300/20 text-[11px] text-slate-700 dark:text-purple-200">
+                    <div className="font-semibold text-[#492785] dark:text-purple-300">
+                      {getRoleAuthorityInfo(newUserRole).label}
+                      {getConnectedRoleDefaults(newUserRole).isPriv ? ' · IA-11 Privileged' : ''}
+                    </div>
+                    <div className="mt-0.5">{getRoleAuthorityInfo(newUserRole).description}</div>
                   </div>
 
                   <div>
@@ -7174,6 +8020,10 @@ export const MasterDataSetupAccessView: React.FC<{
                                 ? 'bg-teal-50 text-teal-800 border border-teal-200'
                                 : norm === 'Assisting Auditor'
                                 ? 'bg-amber-100 text-amber-900 dark:text-amber-200 border border-amber-300'
+                                : norm === 'Audit Committee Member' || norm === 'Executive Viewer'
+                                ? 'bg-slate-100 text-slate-700 border border-slate-300'
+                                : norm.endsWith('(auditee)')
+                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                                 : 'bg-purple-100/55 dark:bg-white/[0.08] text-slate-700 dark:text-purple-200'
                             }`}>{r}</span>
                           );
@@ -7252,11 +8102,6 @@ export const MasterDataSetupAccessView: React.FC<{
                           className="px-2 py-1 bg-[#492785] hover:bg-[#3b1f6b] text-white rounded text-[10px] font-semibold cursor-pointer whitespace-nowrap">
                           {accessActive && !isSystemAdmin ? 'View access' : 'Profile'}
                         </button>
-                        {canSimulateAccess && <button type="button"
-                          onClick={() => { const found = userProfiles.find((u: UserProfile) => u.name === usr.name); if (found) { onChangeUser(found); } else { const roleName = usr.roles[0]; const accessRole = normalizeRole(roleName); onChangeUser({ id: usr.id, name: usr.name, roleTitle: usr.roles.join(', '), fullLabel: `${usr.name} — ${usr.roles.join(', ')}`, headerSubtitle: roleName, department: usr.title, canApproveHead: accessRole === 'Chief Audit Executive' || accessRole === 'System administrator', canApproveIndependent: accessRole === 'Audit Division Head' || accessRole === 'Audit Supervisor' || accessRole === 'Independent Reviewer', canApproveCAE: accessRole === 'Chief Audit Executive' }); } }}
-                          className="px-2 py-1 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 text-slate-800 dark:text-purple-100 border border-slate-300/90 dark:border-purple-300/25 rounded text-[10px] font-medium cursor-pointer">
-                          Impersonate
-                        </button>}
                         {(!accessActive || isSystemAdmin) && (
                           <>
                             <button type="button"
@@ -7433,24 +8278,26 @@ export const MasterDataSetupAccessView: React.FC<{
                     <select
                       disabled={isReadOnly}
                       value={editFormRole}
-                      onChange={(e) => setEditFormRole(e.target.value)}
+                      onChange={(e) => {
+                        const nextRole = e.target.value;
+                        const defaults = getConnectedRoleDefaults(nextRole);
+                        setEditFormRole(nextRole);
+                        setEditFormPrivileged(defaults.isPriv);
+                        if (GENERIC_DEFAULT_SCOPES.has(editFormScope.trim().toLowerCase())) {
+                          setEditFormScope(defaults.scope);
+                        }
+                      }}
                       className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded text-xs text-slate-800 dark:text-purple-100 bg-white/90 dark:bg-[#24193E]/90 focus:outline-none focus:border-[#492785] disabled:opacity-60"
                     >
+                      {editFormRole && !roleDefinitions.some((r) => r.name === editFormRole) && (
+                        <option value={editFormRole}>{editFormRole}</option>
+                      )}
                       {roleDefinitions.map(({ name }) => (
                         <option key={name} value={name}>{name}</option>
                       ))}
                     </select>
                     <p className="text-[11px] text-slate-500 dark:text-purple-300/75 mt-1">
-                      {editFormRole === 'Chief Audit Executive' && 'Full executive authority: Stage 02 memo sign-off, Tier 2 QA review, final report issuance, and issue closure.'}
-                      {editFormRole === 'Audit Division Head' && 'Review sign-off authority: independent quality review (Tier 1), report review, and issue verification.'}
-                      {(editFormRole === 'Audit Supervisor' || editFormRole === 'Supervising Auditor') && 'Fieldwork supervisory review authority: reviewer notes and engagement recommendation.'}
-                      {editFormRole === 'Independent Reviewer' && 'Independent quality review authority for working papers and findings.'}
-                      {editFormRole === 'Audit Committee Member' && 'Read-only oversight of audit plans, progress, and issues.'}
-                      {editFormRole === 'Executive Viewer' && 'Read-only access to executive audit summaries and plans.'}
-                      {editFormRole === 'Audit-in-Charge' && 'Engagement lead: prepare working papers, coordinate exit conferences, compile report drafts.'}
-                      {editFormRole === 'Assisting Auditor' && 'Audit fieldwork executor: prepare assigned working notes and execute audit test steps.'}
-                      {editFormRole === 'System administrator' && 'Platform setup, master data configuration, user access management, and security policy.'}
-                      {isAuditeeRole(editFormRole) && 'Business unit recipient: receive kickoff notices, review findings, and upload remediation evidence.'}
+                      {getRoleAuthorityInfo(editFormRole).description}
                     </p>
                   </div>
 
@@ -7582,7 +8429,7 @@ export const MasterDataSetupAccessView: React.FC<{
         {canSimulateAccess && (
           <button type="button" onClick={onToggleAccess}
             className="px-3.5 py-2 bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0">
-            {accessActive ? 'Switch to preview mode' : 'Enforce access control'}
+            {accessActive ? 'Disable restrictions (Setup)' : 'Enforce access control'}
           </button>
         )}
       </div>

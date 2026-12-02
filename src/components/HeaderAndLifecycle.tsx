@@ -9,14 +9,15 @@ import {
 } from '../data/auditData';
 import {
   AlertCircle,
+  BookOpen,
   Building2,
   CalendarClock,
   CalendarRange,
-  Check,
   ChevronDown,
   ClipboardCheck,
   Database,
   Eye,
+  Inbox,
   LayoutDashboard,
   ListChecks,
   Lock,
@@ -30,14 +31,12 @@ import {
   SlidersHorizontal,
   Sun,
   Upload,
-  Users,
   X,
 } from 'lucide-react';
 import { AuthSession, isSystemAdminRole } from '../utils/authStore';
 import { ThemeMode } from '../utils/theme';
 import {
   canAccessTab,
-  getRoleAuthorityInfo,
   hasMatrixCapability,
   RolePermissionMatrixRow,
 } from '../utils/rbac';
@@ -50,14 +49,10 @@ interface HeaderAndLifecycleProps {
   maxCompletedStage: number;
   onSelectLifecycleStage: (stageId: LifecycleStageId) => void;
   currentUser: UserProfile;
-  onChangeUser: (user: UserProfile) => void;
-  userProfiles: UserProfile[];
   permissionMatrix: RolePermissionMatrixRow[];
-  canSimulateAccess: boolean;
   accessActive: boolean;
-  accessMode: 'off' | 'simulated' | 'enforced';
-  onToggleAccess: () => void;
-  onChangeAccessMode: (mode: 'off' | 'simulated' | 'enforced') => void;
+  accessMode: 'off' | 'enforced';
+  onChangeAccessMode: (mode: 'off' | 'enforced') => void;
   selectedEngagement: AuditEngagement | null;
   onAdvanceEngagementStage?: (stageId: LifecycleStageId) => void;
   authSession?: AuthSession | null;
@@ -85,7 +80,12 @@ const WORKSPACE_TABS: NavItem[] = [
   { id: 'annual-plan', label: 'Annual plan', icon: CalendarRange },
   { id: 'timeline', label: 'Timeline', icon: CalendarClock },
   { id: 'fieldwork', label: 'Fieldwork', icon: ClipboardCheck },
+  { id: 'my-audits', label: 'My audits', icon: Inbox },
   { id: 'issues', label: 'Issues', icon: AlertCircle },
+];
+
+const GUIDE_TABS: NavItem[] = [
+  { id: 'readme', label: 'Readme & guide', icon: BookOpen },
 ];
 
 const ADMIN_TABS: NavItem[] = [
@@ -95,7 +95,7 @@ const ADMIN_TABS: NavItem[] = [
   { id: 'access', label: 'Access', icon: ShieldCheck },
 ];
 
-const ALL_TABS = [...WORKSPACE_TABS, ...ADMIN_TABS];
+const ALL_TABS = [...WORKSPACE_TABS, ...GUIDE_TABS, ...ADMIN_TABS];
 
 export const HeaderAndLifecycle: React.FC<HeaderAndLifecycleProps> = ({
   activeTab,
@@ -104,10 +104,7 @@ export const HeaderAndLifecycle: React.FC<HeaderAndLifecycleProps> = ({
   activeSubTab,
   onSelectLifecycleStage,
   currentUser,
-  onChangeUser,
-  userProfiles,
   permissionMatrix,
-  canSimulateAccess,
   accessActive,
   accessMode,
   onChangeAccessMode,
@@ -125,17 +122,31 @@ export const HeaderAndLifecycle: React.FC<HeaderAndLifecycleProps> = ({
 }) => {
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
-  const [showUserMenu, setShowUserMenu] = React.useState(false);
   const [showAccessModeMenu, setShowAccessModeMenu] = React.useState(false);
   const [draftAccessMode, setDraftAccessMode] = React.useState(accessMode);
+  const accessModeMenuRef = React.useRef<HTMLDivElement | null>(null);
+
+  React.useEffect(() => {
+    const handleOutsideClick = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (accessModeMenuRef.current && !accessModeMenuRef.current.contains(target)) {
+        setShowAccessModeMenu(false);
+      }
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowAccessModeMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, []);
 
   const isAdminAccount = Boolean(authSession && isSystemAdminRole(authSession.role));
-  const isPreviewingOtherUser = Boolean(
-    authSession &&
-    canSimulateAccess &&
-    currentUser.name.trim().toLowerCase() !== authSession.fullName.trim().toLowerCase()
-  );
-  const activeRoleInfo = getRoleAuthorityInfo(currentUser.headerSubtitle || currentUser.roleTitle);
   const currentTabMeta = ALL_TABS.find((t) => t.id === activeTab);
 
   const getTabAccessState = (tabId: MainTabId) => {
@@ -276,6 +287,17 @@ export const HeaderAndLifecycle: React.FC<HeaderAndLifecycleProps> = ({
         <div className="pt-3 border-t border-white/12 dark:border-purple-300/10">
           {!collapsed && (
             <div className="px-3 mb-1.5 text-[11px] font-semibold text-purple-200/65">
+              Guide
+            </div>
+          )}
+          <nav aria-label="Guide navigation" className="space-y-1">
+            {GUIDE_TABS.map((tab) => renderSidebarLink(tab, collapsed))}
+          </nav>
+        </div>
+
+        <div className="pt-3 border-t border-white/12 dark:border-purple-300/10">
+          {!collapsed && (
+            <div className="px-3 mb-1.5 text-[11px] font-semibold text-purple-200/65">
               Administration
             </div>
           )}
@@ -359,7 +381,7 @@ export const HeaderAndLifecycle: React.FC<HeaderAndLifecycleProps> = ({
       {/* Main Content Shell */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Frosted Glass Sticky Top Utility Bar */}
-        <header className="sticky top-0 z-20 h-16 bg-white/65 dark:bg-[#160F28]/75 backdrop-blur-xl border-b border-white/75 dark:border-purple-300/15 shadow-[0_2px_16px_rgba(73,39,133,0.06)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.35)] px-4 sm:px-8 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-40 h-16 bg-white/65 dark:bg-[#160F28]/75 backdrop-blur-xl border-b border-white/75 dark:border-purple-300/15 shadow-[0_2px_16px_rgba(73,39,133,0.06)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.35)] px-4 sm:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -425,12 +447,11 @@ export const HeaderAndLifecycle: React.FC<HeaderAndLifecycleProps> = ({
             )}
 
             {isAdminAccount && (
-              <div className="relative">
+              <div ref={accessModeMenuRef} className="relative">
                 <button
                   type="button"
                   onClick={() => {
                     setDraftAccessMode(accessMode);
-                    setShowUserMenu(false);
                     setShowAccessModeMenu((prev) => !prev);
                   }}
                   aria-expanded={showAccessModeMenu}
@@ -438,7 +459,7 @@ export const HeaderAndLifecycle: React.FC<HeaderAndLifecycleProps> = ({
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5 text-[#492785] dark:text-purple-300" />
                   <span>
-                    Access: {accessMode === 'enforced' ? 'Enforced' : accessMode === 'simulated' ? 'Preview' : 'Off'}
+                    Access: {accessMode === 'enforced' ? 'Enforced' : 'Off'}
                   </span>
                   <ChevronDown className="w-3.5 h-3.5 text-slate-400 dark:text-purple-300/60" />
                 </button>
@@ -470,11 +491,6 @@ export const HeaderAndLifecycle: React.FC<HeaderAndLifecycleProps> = ({
                           value: 'enforced',
                           label: 'Enforced (recommended)',
                           description: 'Each user only sees and performs actions allowed for their signed-in role.',
-                        },
-                        {
-                          value: 'simulated',
-                          label: 'Preview / Testing',
-                          description: 'Admins can switch roles temporarily to test what different staff see.',
                         },
                         {
                           value: 'off',
@@ -557,73 +573,17 @@ export const HeaderAndLifecycle: React.FC<HeaderAndLifecycleProps> = ({
 
         {/* Scrollable Workspace Content */}
         <main className="flex-1 w-full max-w-[1380px] mx-auto px-4 sm:px-8 py-6 space-y-5">
-          {/* Quiet Preview / Testing Banner — shown ONLY when admin has access off or in preview mode */}
-          {isAdminAccount && accessMode !== 'enforced' && (
-            <div className="px-4 py-2.5 bg-amber-50/85 dark:bg-amber-950/50 border border-amber-200/90 dark:border-amber-400/25 backdrop-blur-xl rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs shadow-xs">
+          {/* Unrestricted Setup Banner — shown ONLY when admin turns access restrictions off */}
+          {isAdminAccount && accessMode === 'off' && (
+            <div className="relative z-30 px-4 py-2.5 bg-amber-50/85 dark:bg-amber-950/50 border border-amber-200/90 dark:border-amber-400/25 backdrop-blur-xl rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs shadow-xs">
               <div className="flex flex-wrap items-center gap-2 text-amber-950 dark:text-amber-100">
                 <Eye className="w-3.5 h-3.5 text-amber-700 dark:text-amber-300 shrink-0" />
-                {accessMode === 'off' ? (
-                  <span>
-                    <strong>Access restrictions are off.</strong> All workspace and admin tabs are unlocked for setup.
-                  </span>
-                ) : (
-                  <span>
-                    <strong>Previewing as {currentUser.name}</strong> ({activeRoleInfo.shortRole})
-                    {isPreviewingOtherUser ? ' — viewing their permissions.' : ' — select another user to test their access.'}
-                  </span>
-                )}
+                <span>
+                  <strong>Access restrictions are off.</strong> All workspace and admin tabs are unlocked for setup.
+                </span>
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                {canSimulateAccess && (
-                  <div className="relative">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowAccessModeMenu(false);
-                        setShowUserMenu((prev) => !prev);
-                      }}
-                      aria-expanded={showUserMenu}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-white/85 dark:bg-white/10 hover:bg-white dark:hover:bg-white/15 text-slate-800 dark:text-amber-100 text-xs font-semibold rounded-xl border border-amber-300/80 dark:border-amber-400/30 cursor-pointer whitespace-nowrap"
-                    >
-                      <Users className="w-3.5 h-3.5 text-[#492785] dark:text-purple-300" />
-                      <span>Switch preview user</span>
-                      <ChevronDown className="w-3 h-3 text-slate-500 dark:text-amber-200/70" />
-                    </button>
-
-                    {showUserMenu && (
-                      <div className="absolute right-0 mt-1.5 w-72 max-h-80 overflow-y-auto bg-white/95 dark:bg-[#1C1433]/95 backdrop-blur-2xl rounded-2xl shadow-2xl border border-[#DDD3F2] dark:border-purple-300/20 py-1.5 z-50">
-                        <div className="px-3 py-1.5 text-[11px] font-semibold text-slate-400 dark:text-purple-300/60 border-b border-slate-100 dark:border-purple-300/10">
-                          Preview user permissions
-                        </div>
-                        {userProfiles.map((u) => (
-                          <button
-                            key={u.id}
-                            type="button"
-                            onClick={() => {
-                              onChangeUser(u);
-                              setShowUserMenu(false);
-                            }}
-                            className={`w-full text-left px-3 py-2 text-xs flex items-center justify-between hover:bg-purple-50/70 dark:hover:bg-purple-500/15 transition-colors cursor-pointer ${
-                              u.id === currentUser.id
-                                ? 'bg-purple-50/90 dark:bg-purple-500/20 font-semibold text-[#492785] dark:text-purple-200'
-                                : 'text-slate-700 dark:text-purple-100'
-                            }`}
-                          >
-                            <div className="min-w-0 pr-2">
-                              <div className="font-semibold text-slate-900 dark:text-purple-50 truncate">{u.name}</div>
-                              <div className="text-[11px] text-slate-500 dark:text-purple-300/75 truncate">{u.headerSubtitle || u.roleTitle}</div>
-                            </div>
-                            {u.id === currentUser.id && (
-                              <Check className="w-3.5 h-3.5 text-[#492785] dark:text-purple-300 shrink-0" />
-                            )}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
                 <button
                   type="button"
                   onClick={() => onChangeAccessMode('enforced')}

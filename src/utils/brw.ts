@@ -75,16 +75,17 @@ export type EngagementStatus =
   | 'Cancelled';
 
 const ENGAGEMENT_TRANSITIONS: Record<EngagementStatus, EngagementStatus[]> = {
-  Planned: ['Scheduled', 'Deferred', 'Cancelled'],
-  Scheduled: ['In progress', 'Deferred', 'Cancelled'],
+  Planned: ['Scheduled', 'In progress', 'Deferred', 'Cancelled'],
+  Scheduled: ['Planned', 'In progress', 'Deferred', 'Cancelled'],
   'In progress': ['Reporting', 'Deferred'],
-  Reporting: ['Closed'],
+  Reporting: ['In progress', 'Closed'],
   Closed: [],
-  Deferred: ['Scheduled', 'Cancelled'],
+  Deferred: ['Planned', 'Scheduled', 'Cancelled'],
   Cancelled: [],
 };
 
 export function canTransitionEngagementStatus(from: EngagementStatus, to: EngagementStatus): boolean {
+  if (from === to) return true;
   return ENGAGEMENT_TRANSITIONS[from]?.includes(to) ?? false;
 }
 

@@ -6,6 +6,7 @@ export const APP_ROLES = [
   'Audit Division Head',
   'Supervising Auditor',
   'Audit Supervisor',
+  'Auditor',
   'Independent Reviewer',
   'Audit-in-Charge',
   'Assisting Auditor',
@@ -39,14 +40,54 @@ export interface RolePermissionMatrixRow {
 }
 
 export const DEFAULT_ROLE_DEFINITIONS: AppRoleDefinition[] = [
-  { name: 'System administrator', accessRole: 'System administrator' },
-  { name: 'Chief Audit Executive', accessRole: 'Chief Audit Executive' },
-  { name: 'Audit Division Head', accessRole: 'Audit Division Head' },
-  { name: 'Supervising Auditor', accessRole: 'Audit Supervisor' },
-  { name: 'Audit-in-Charge', accessRole: 'Audit-in-Charge' },
-  { name: 'Assisting Auditor', accessRole: 'Assisting Auditor' },
-  { name: 'Auditee', accessRole: 'Issue Owner (auditee)' },
+  { name: 'System administrator', accessRole: 'System administrator', builtIn: true },
+  { name: 'Chief Audit Executive', accessRole: 'Chief Audit Executive', builtIn: true },
+  { name: 'Audit Division Head', accessRole: 'Audit Division Head', builtIn: true },
+  { name: 'Audit Supervisor', accessRole: 'Audit Supervisor', builtIn: true },
+  { name: 'Auditor', accessRole: 'Assisting Auditor', builtIn: true },
+  { name: 'Independent Reviewer', accessRole: 'Independent Reviewer', builtIn: true },
+  { name: 'Audit Committee Member', accessRole: 'Audit Committee Member', builtIn: true },
+  { name: 'Executive Viewer', accessRole: 'Executive Viewer', builtIn: true },
+  { name: 'Group Head (auditee)', accessRole: 'Group Head (auditee)', builtIn: true },
+  { name: 'Department Head (auditee)', accessRole: 'Department Head (auditee)', builtIn: true },
+  { name: 'Issue Owner (auditee)', accessRole: 'Issue Owner (auditee)', builtIn: true },
 ];
+
+export function mergeWithDefaultRoles(
+  profileRoleNames: string[],
+  customRoles: AppRoleDefinition[] = []
+): AppRoleDefinition[] {
+  const seen = new Set<string>();
+  const merged: AppRoleDefinition[] = [];
+
+  DEFAULT_ROLE_DEFINITIONS.forEach((def) => {
+    const key = def.name.trim().toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push({ ...def });
+    }
+  });
+
+  profileRoleNames.forEach((rawName) => {
+    const name = rawName.trim();
+    const key = name.toLowerCase();
+    if (name && !seen.has(key)) {
+      seen.add(key);
+      merged.push({ name });
+    }
+  });
+
+  customRoles.forEach((cr) => {
+    const name = cr.name?.trim();
+    const key = name?.toLowerCase();
+    if (name && key && !seen.has(key)) {
+      seen.add(key);
+      merged.push({ name, custom: true, ...(cr.accessRole ? { accessRole: cr.accessRole } : {}) });
+    }
+  });
+
+  return merged;
+}
 
 export function getConfiguredRoles(): AppRoleDefinition[] {
   if (typeof localStorage !== 'undefined') {
@@ -277,6 +318,7 @@ export function getMatrixPermissionValue(
 
   // Fallback to legacy column fields ONLY if the matrix row has no custom entry for this role yet
   const lower = trimmed.toLowerCase();
+  const capLower = row.capability.toLowerCase();
   if (lower === 'system administrator' || lower === 'admin' || lower.includes('system administrator')) {
     return typeof row.sysAdmin === 'string' ? row.sysAdmin : 'Full';
   }
@@ -286,8 +328,30 @@ export function getMatrixPermissionValue(
   if (lower.includes('audit division head') || lower.includes('audit manager')) {
     return typeof row.divHead === 'string' ? row.divHead : '—';
   }
-  if (lower.includes('audit supervisor') || lower.includes('supervising auditor') || lower.includes('independent reviewer')) {
+  if (lower.includes('independent reviewer')) {
+    if (capLower.includes('tier 1')) return 'Approve / Return';
+    if (capLower.includes('working papers')) return 'Review';
+    if (capLower.includes('annual audit plan') || capLower.includes('audit universe') || capLower.includes('final audit report')) return 'View';
     return typeof row.supervising === 'string' ? row.supervising : '—';
+  }
+  if (lower.includes('audit supervisor') || lower.includes('supervising auditor')) {
+    return typeof row.supervising === 'string' ? row.supervising : '—';
+  }
+  if (lower.includes('audit committee member')) {
+    if (
+      capLower.includes('annual audit plan') ||
+      capLower.includes('final audit report') ||
+      capLower.includes('follow-up')
+    ) {
+      return 'View';
+    }
+    return '—';
+  }
+  if (lower.includes('executive viewer')) {
+    if (capLower.includes('annual audit plan') || capLower.includes('final audit report')) {
+      return 'View';
+    }
+    return '—';
   }
   if (lower.includes('audit-in-charge')) {
     return typeof row.inCharge === 'string' ? row.inCharge : '—';
@@ -320,7 +384,7 @@ export function canAccessTab(
   permissionMatrix?: RolePermissionMatrixRow[]
 ): { allowed: boolean; reason?: string; requiredRole?: string } {
   if (!accessActive || !tab) return { allowed: true };
-  if (tab === 'overview') return { allowed: true };
+  if (tab === 'overview' || tab === 'readme') return { allowed: true };
 
   // When the configurable Role Permission Matrix is active, honor it directly
   if (permissionMatrix && permissionMatrix.length > 0) {
@@ -395,8 +459,8 @@ function canAccessTabByRole(
 
   if (norm === 'Executive Viewer' || norm === 'Audit Committee Member') {
     const allowedTabs: MainTabId[] = norm === 'Executive Viewer'
-      ? ['overview', 'annual-plan', 'timeline']
-      : ['overview', 'annual-plan', 'timeline', 'issues'];
+      ? ['overview', 'annual-plan', 'timeline', 'readme']
+      : ['overview', 'annual-plan', 'timeline', 'issues', 'readme'];
     if (tab && allowedTabs.includes(tab)) return { allowed: true };
     return {
       allowed: false,
@@ -406,12 +470,18 @@ function canAccessTabByRole(
   }
 
   if (norm.endsWith('(auditee)')) {
-    if (tab === 'overview' || tab === 'fieldwork' || tab === 'issues') {
+    if (
+      tab === 'overview' ||
+      tab === 'my-audits' ||
+      tab === 'fieldwork' ||
+      tab === 'issues' ||
+      tab === 'readme'
+    ) {
       return { allowed: true };
     }
     return {
       allowed: false,
-      reason: 'This module is restricted to Internal Audit personnel. Business Unit issue owners have access to the Overview dashboard, Fieldwork action plans, and Issue remediation registers.',
+      reason: 'This module is restricted to Internal Audit personnel. Business Unit issue owners have access to the Overview dashboard, My audits portal, Fieldwork action plans, and Issue remediation registers.',
       requiredRole: 'Internal Audit Staff or System Administrator',
     };
   }
