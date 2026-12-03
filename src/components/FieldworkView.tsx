@@ -7,16 +7,23 @@ import {
   AuditFinding,
   EngagementDocumentRequest,
   EngagementMilestone,
+  EngagementRevisionRequest,
   EngagementSubTabId,
   EngagementTeamMember,
   EngagementTeamRole,
+  EngagementTeamSection,
+  FindingActionPlan,
   LIFECYCLE_STAGES,
   LifecycleStageId,
   PreFieldworkDocKey,
   PreFieldworkDocStatus,
+  ReportAnnex,
+  ReportSectionComment,
   UserProfile,
   WorkingNote,
+  WorkingNoteAttachment,
   WorkingNoteComment,
+  WorkingNoteTemplate,
   WorkingNoteVersion,
 } from '../data/auditData';
 import {
@@ -25,11 +32,11 @@ import {
   sanitizeText,
   validateFileUpload,
 } from '../utils/security';
-import { fetchActiveMasterData, fetchMasterData } from '../utils/db';
+import { fetchActiveMasterData, fetchMasterData, saveMasterData } from '../utils/db';
 import { formatDateForDisplay, toDateInputValue } from '../utils/date';
 import {
   createUniqueRecordId,
-  formatIdentifier,
+  formatConfiguredIdentifier,
   nextIdentifierSequence,
   normalizeLegacyIdentifier,
 } from '../utils/identifiers';
@@ -88,9 +95,11 @@ interface FieldworkViewProps {
     controlArea: string,
     procedure: string,
     observations: string,
-    conclusion: WorkingNote['conclusion']
+    conclusion: WorkingNote['conclusion'],
+    extraFields?: Partial<WorkingNote>
   ) => void;
   onAddFinding?: (engagementId: string, finding: AuditFinding) => void;
+  onUpdateFinding?: (engagementId: string, finding: AuditFinding) => void;
   onUpdateFindingStatus?: (
     engagementId: string,
     findingId: string,
@@ -140,6 +149,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
   onCompleteActivity,
   onAddWorkingNote,
   onAddFinding,
+  onUpdateFinding,
   onUpdateFindingStatus,
   onUploadFile,
   onUpdateReport,
@@ -158,6 +168,17 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
   const [editNoteProc, setEditNoteProc] = useState('');
   const [editNoteObs, setEditNoteObs] = useState('');
   const [editNoteConc, setEditNoteConc] = useState('Not concluded');
+  const [editNoteObjective, setEditNoteObjective] = useState('');
+  const [editNoteScope, setEditNoteScope] = useState('');
+  const [editNoteSampling, setEditNoteSampling] = useState('');
+  const [editNoteDataSource, setEditNoteDataSource] = useState('');
+  const [editNotePolicyRef, setEditNotePolicyRef] = useState('');
+  const [editNoteAuditeeComments, setEditNoteAuditeeComments] = useState('');
+  const [modalAttachName, setModalAttachName] = useState('');
+  const [modalAttachSize, setModalAttachSize] = useState('240 KB');
+  const [replyingToCommentId, setReplyingToCommentId] = useState<string | null>(null);
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
+  const [editingCommentText, setEditingCommentText] = useState('');
   const [securityBanner, setSecurityBanner] = useState<string | null>(null);
   const [actionToast, setActionToast] = useState<string | null>(null);
   const [showCockpitModal, setShowCockpitModal] = useState(false);
@@ -170,9 +191,20 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
   const [noteFilter, setNoteFilter] = useState<string>('All');
   const [noteTitle, setNoteTitle] = useState('');
   const [noteArea, setNoteArea] = useState('');
+  const [noteObjective, setNoteObjective] = useState('');
+  const [noteScope, setNoteScope] = useState('');
+  const [noteSampling, setNoteSampling] = useState('');
+  const [noteDataSource, setNoteDataSource] = useState('');
+  const [notePolicyRef, setNotePolicyRef] = useState('');
+  const [noteAuditeeComments, setNoteAuditeeComments] = useState('');
   const [noteProc, setNoteProc] = useState('');
   const [noteObservations, setNoteObservations] = useState('');
   const [noteConclusion, setNoteConclusion] = useState<WorkingNote['conclusion']>('Not concluded');
+  const [noteAttachments, setNoteAttachments] = useState<WorkingNoteAttachment[]>([]);
+  const [noteAttachDraftName, setNoteAttachDraftName] = useState('');
+  const [workingNoteTemplates, setWorkingNoteTemplates] = useState<WorkingNoteTemplate[]>([]);
+  const [selectedTemplateId, setSelectedTemplateId] = useState('');
+  const [newTemplateName, setNewTemplateName] = useState('');
 
   // Findings sub-tab state
   const [showNewFindingModal, setShowNewFindingModal] = useState(false);
@@ -185,6 +217,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
   const [findingCategories, setFindingCategories] = useState(DEFAULT_FINDING_CATEGORIES);
   const [reportRatings, setReportRatings] = useState(DEFAULT_REPORT_RATINGS);
   const [auditeeDirectory, setAuditeeDirectory] = useState<AuditeeDirectoryLookup[]>([]);
+  const [auditorPool, setAuditorPool] = useState<Array<{ name: string; role?: string; email?: string; skills?: string; isActive?: boolean }>>([]);
   const [queueFilter, setQueueFilter] = useState<'pending' | 'all'>('pending');
   const [reviewTabFilter, setReviewTabFilter] = useState<'all' | 'pending' | 'cleared'>('all');
   const [fndCondition, setFndCondition] = useState('');
@@ -195,6 +228,10 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
   const [fndOwner, setFndOwner] = useState('');
   const [fndTargetDate, setFndTargetDate] = useState('');
   const [fndLinkedNote, setFndLinkedNote] = useState('');
+  const [fndIsRecurring, setFndIsRecurring] = useState(false);
+  const [fndPriorRef, setFndPriorRef] = useState('');
+  const [fndActionPlanText, setFndActionPlanText] = useState('');
+  const [fndActionPlans, setFndActionPlans] = useState<FindingActionPlan[]>([]);
 
   useEffect(() => {
     fetchActiveMasterData('finding_severities', DEFAULT_FINDING_SEVERITIES).then((severities) => {
@@ -215,6 +252,32 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
     fetchMasterData<AuditeeDirectoryLookup[]>('auditee_directory', []).then((dirs) => {
       if (Array.isArray(dirs)) {
         setAuditeeDirectory(dirs.filter((d) => d && d.head && d.isActive !== false));
+      }
+    });
+    fetchMasterData<Array<{ name: string; role?: string; email?: string; skills?: string; isActive?: boolean }>>('auditors', []).then((auds) => {
+      if (Array.isArray(auds)) {
+        setAuditorPool(auds.filter((a) => a && a.isActive !== false));
+      }
+    });
+    fetchMasterData<WorkingNoteTemplate[]>('working_note_templates', []).then((tpls) => {
+      if (Array.isArray(tpls) && tpls.length > 0) {
+        setWorkingNoteTemplates(tpls);
+      } else {
+        setWorkingNoteTemplates([
+          {
+            id: 'wnt-walkthrough',
+            name: 'Standard Control Walkthrough & Sample Test',
+            controlArea: 'Operational Controls',
+            testObjective: 'Verify design and operating effectiveness of preventive & detective controls.',
+            scope: 'Q1–Q4 sample transactions and system configuration logs',
+            sampling: 'Judgmental walkthrough (1) + Statistical sample (25 items)',
+            dataSource: 'Core Banking / System Audit Logs & Authorizations',
+            policyReference: 'Internal Control Policy §3.2',
+            testingProcedure: '1. Conduct process walkthrough with control owner.\n2. Inspect approval evidence and system logs for 25 sampled items.\n3. Re-perform key control checks.',
+            observations: 'Document sample attributes, approvals, and any deviations noted.',
+            conclusion: 'Not concluded',
+          },
+        ]);
       }
     });
   }, []);
@@ -279,16 +342,24 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
   const [planOwnerInput, setPlanOwnerInput] = useState('');
   const [planDateInput, setPlanDateInput] = useState('');
   const [planResponseInput, setPlanResponseInput] = useState('');
+  const [planIsRecurring, setPlanIsRecurring] = useState(false);
+  const [planPriorRef, setPlanPriorRef] = useState('');
+  const [planActionPlans, setPlanActionPlans] = useState<FindingActionPlan[]>([]);
 
   // Files sub-tab state
   const [folderFilter, setFolderFilter] = useState<string>('All folders');
   const [uploadFileName, setUploadFileName] = useState('');
-  const [uploadFolder, setUploadFolder] = useState('Working paper evidence');
+  const [uploadFolder, setUploadFolder] = useState('Working papers');
   const [uploadSizeKB, setUploadSizeKB] = useState(240);
 
   // Report sub-tab state
   const [execSummaryDraft, setExecSummaryDraft] = useState<string>('');
   const [exclusionDrafts, setExclusionDrafts] = useState<Record<string, string>>({});
+  const [reportCommentSectionKey, setReportCommentSectionKey] = useState('exec-summary');
+  const [reportCommentText, setReportCommentText] = useState('');
+  const [newAnnexTitle, setNewAnnexTitle] = useState('');
+  const [newAnnexContent, setNewAnnexContent] = useState('');
+  const [newAnnexFileName, setNewAnnexFileName] = useState('');
 
   // Cockpit editing state
   const [objectivesDraft, setObjectivesDraft] = useState('');
@@ -300,10 +371,18 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
   const [newMemberName, setNewMemberName] = useState('');
   const [newMemberRole, setNewMemberRole] = useState<EngagementTeamRole>('Staff auditor');
   const [newMemberHours, setNewMemberHours] = useState(80);
+  const [newTeamSectionTitle, setNewTeamSectionTitle] = useState('');
+  const [newTeamSectionNotes, setNewTeamSectionNotes] = useState('');
+  const [newTeamSectionMembers, setNewTeamSectionMembers] = useState<string[]>([]);
   const [reschedStart, setReschedStart] = useState('');
   const [reschedEnd, setReschedEnd] = useState('');
   const [reschedReason, setReschedReason] = useState('');
   const [reschedStatus, setReschedStatus] = useState('Keep current');
+  const [revReason, setRevReason] = useState('');
+  const [revStart, setRevStart] = useState('');
+  const [revEnd, setRevEnd] = useState('');
+  const [revHours, setRevHours] = useState<number>(200);
+  const [revStatus, setRevStatus] = useState<'Planned' | 'Scheduled' | 'In progress' | 'Deferred' | 'Cancelled'>('Deferred');
   const [nextCycleMonths, setNextCycleMonths] = useState(12);
   const [drlItemInput, setDrlItemInput] = useState('');
 
@@ -332,6 +411,9 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
     const { startIso, endIso } = ensureIsoEngagementDates(hydratedSelected);
     setReschedStart(startIso);
     setReschedEnd(endIso);
+    setRevStart(startIso);
+    setRevEnd(endIso);
+    setRevHours(hydratedSelected.budgetedHours || 200);
     setReschedReason('');
     setReschedStatus('Keep current');
     const excl: Record<string, string> = {};
@@ -988,12 +1070,25 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
 
   const handleNoteBeforeNext = (step: number): boolean => {
     setNoteFormError(null);
-    if (step === 0 && (!sanitizeText(noteTitle, 160) || !sanitizeText(noteArea, 100))) {
-      setNoteFormError('Enter both Title and Control Area before continuing.');
+    if (
+      step === 0 &&
+      (!sanitizeText(noteTitle, 160) ||
+        !sanitizeText(noteArea, 100) ||
+        !sanitizeMultiline(noteObjective, 600) ||
+        !sanitizeMultiline(noteScope, 600))
+    ) {
+      setNoteFormError('Complete Title, Control Area, Test Objective, and Scope before continuing.');
       return false;
     }
-    if (step === 1 && (!sanitizeMultiline(noteProc, 1000) || !sanitizeMultiline(noteObservations, 1000))) {
-      setNoteFormError('Complete Testing Procedure and Notes / Observations before continuing.');
+    if (
+      step === 1 &&
+      (!sanitizeText(noteSampling, 300) ||
+        !sanitizeText(noteDataSource, 300) ||
+        !sanitizeText(notePolicyRef, 300) ||
+        !sanitizeMultiline(noteProc, 1000) ||
+        !sanitizeMultiline(noteObservations, 1000))
+    ) {
+      setNoteFormError('Complete Sampling, Data Source, Policy Reference, Testing Procedure, and Observations before continuing.');
       return false;
     }
     return true;
@@ -1003,8 +1098,8 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
     setFindingFormError(null);
     if (step === 0) {
       const linkedNote = eng.workingNotes.find((note) => note.ref === fndLinkedNote);
-      if (!sanitizeText(fndTitle, 180) || !linkedNote) {
-        setFindingFormError('Enter Finding Title and link a supporting Working Note before continuing.');
+      if (!sanitizeText(fndTitle, 180) || !linkedNote || linkedNote.status !== 'Cleared') {
+        setFindingFormError('Enter Finding Title and select a Cleared Working Note before continuing.');
         return false;
       }
     } else if (step === 1) {
@@ -1026,24 +1121,48 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
     setNoteFormError(null);
     const safeTitle = sanitizeText(noteTitle, 160);
     const safeArea = sanitizeText(noteArea, 100);
+    const safeObjective = sanitizeMultiline(noteObjective, 600);
+    const safeScope = sanitizeMultiline(noteScope, 600);
+    const safeSampling = sanitizeText(noteSampling, 300);
+    const safeDataSource = sanitizeText(noteDataSource, 300);
+    const safePolicyRef = sanitizeText(notePolicyRef, 300);
+    const safeAuditeeComments = sanitizeMultiline(noteAuditeeComments, 800);
     const safeProcedure = sanitizeMultiline(noteProc, 1000);
     const safeObservations = sanitizeMultiline(noteObservations, 1000);
-    if (!safeTitle || !safeArea) {
+    if (!safeTitle || !safeArea || !safeObjective || !safeScope) {
       setNoteModalStep(0);
-      setNoteFormError('Enter both Title and Control Area before saving.');
+      setNoteFormError('Complete Title, Control Area, Test Objective, and Scope before saving.');
       return;
     }
-    if (!safeProcedure || !safeObservations) {
+    if (!safeSampling || !safeDataSource || !safePolicyRef || !safeProcedure || !safeObservations) {
       setNoteModalStep(1);
-      setNoteFormError('Complete Testing Procedure and Notes / Observations before saving.');
+      setNoteFormError('Complete Sampling, Data Source, Policy Reference, Testing Procedure, and Observations before saving.');
       return;
     }
-    onAddWorkingNote(eng.id, safeTitle, safeArea, safeProcedure, safeObservations, noteConclusion);
+    onAddWorkingNote(eng.id, safeTitle, safeArea, safeProcedure, safeObservations, noteConclusion, {
+      testObjective: safeObjective,
+      scope: safeScope,
+      sampling: safeSampling,
+      dataSource: safeDataSource,
+      policyReference: safePolicyRef,
+      auditeeComments: safeAuditeeComments || undefined,
+      attachments: noteAttachments.length > 0 ? noteAttachments : undefined,
+    });
     setNoteTitle('');
     setNoteArea('');
+    setNoteObjective('');
+    setNoteScope('');
+    setNoteSampling('');
+    setNoteDataSource('');
+    setNotePolicyRef('');
+    setNoteAuditeeComments('');
     setNoteProc('');
     setNoteObservations('');
     setNoteConclusion('Not concluded');
+    setNoteAttachments([]);
+    setNoteAttachDraftName('');
+    setSelectedTemplateId('');
+    setNewTemplateName('');
     setNoteModalStep(0);
     setNoteFormError(null);
     setShowNewNoteModal(false);
@@ -1062,9 +1181,9 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
     const owner = sanitizeText(fndOwner, 100);
     const targetDate = sanitizeText(fndTargetDate, 40);
     const linkedNote = eng.workingNotes.find((note) => note.ref === fndLinkedNote);
-    if (!safeTitle || !findingSeverities.includes(fndSeverity) || !findingCategories.includes(fndCategory) || !linkedNote) {
+    if (!safeTitle || !findingSeverities.includes(fndSeverity) || !findingCategories.includes(fndCategory) || !linkedNote || linkedNote.status !== 'Cleared') {
       setFindingModalStep(0);
-      setFindingFormError('Enter Finding Title, Severity, Category, and select a valid Linked Working Note.');
+      setFindingFormError('Enter Finding Title, Severity, Category, and select a Cleared Linked Working Note.');
       return;
     }
     if (!condition || !criteria || !cause) {
@@ -1080,7 +1199,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
     const nextIdx = nextIdentifierSequence(eng.findings, 'FN');
     const newFinding: AuditFinding = {
       id: createUniqueRecordId('fn'),
-      ref: formatIdentifier('FN', nextIdx),
+      ref: formatConfiguredIdentifier('finding', nextIdx, eng.year),
       title: safeTitle,
       severity: fndSeverity,
       category: fndCategory,
@@ -1093,6 +1212,10 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
       targetDate: formatDateForDisplay(targetDate),
       status: 'Open',
       linkedNoteRef: linkedNote.ref,
+      isRecurring: fndIsRecurring,
+      priorFindingRef: fndIsRecurring ? sanitizeText(fndPriorRef, 80) || undefined : undefined,
+      actionPlan: sanitizeMultiline(fndActionPlanText, 800) || recommendation,
+      actionPlans: fndActionPlans.length > 0 ? fndActionPlans : undefined,
     };
     onAddFinding?.(eng.id, newFinding);
     setFndTitle('');
@@ -1104,6 +1227,10 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
     setFndOwner('');
     setFndTargetDate('');
     setFndLinkedNote('');
+    setFndIsRecurring(false);
+    setFndPriorRef('');
+    setFndActionPlanText('');
+    setFndActionPlans([]);
     setFindingModalStep(0);
     setFindingFormError(null);
     setShowNewFindingModal(false);
@@ -1648,6 +1775,28 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                           Reviewer comment: {wn.reviewerComments}
                         </div>
                       )}
+                      {(wn.testObjective || wn.scope || wn.sampling || wn.dataSource || wn.policyReference) && (
+                        <div className="mt-1.5 pt-1.5 border-t border-slate-200/75 dark:border-purple-300/15 grid grid-cols-1 sm:grid-cols-2 gap-1 text-[11px] text-slate-600 dark:text-purple-200/85">
+                          {wn.testObjective && <div><strong>Objective:</strong> {wn.testObjective}</div>}
+                          {wn.scope && <div><strong>Scope:</strong> {wn.scope}</div>}
+                          {wn.sampling && <div><strong>Sampling:</strong> {wn.sampling}</div>}
+                          {wn.dataSource && <div><strong>Data Source:</strong> {wn.dataSource}</div>}
+                          {wn.policyReference && <div><strong>Policy Ref:</strong> {wn.policyReference}</div>}
+                          {wn.auditeeComments && <div><strong>Auditee Note:</strong> {wn.auditeeComments}</div>}
+                        </div>
+                      )}
+                      {(wn.attachments?.length ?? 0) > 0 && (
+                        <div className="mt-1.5 pt-1.5 border-t border-slate-200/75 dark:border-purple-300/15 flex flex-wrap gap-1.5">
+                          {wn.attachments!.map((att) => (
+                            <span
+                              key={att.id}
+                              className="px-2 py-0.5 rounded bg-purple-100/70 dark:bg-purple-500/20 text-[#492785] dark:text-purple-200 text-[10.5px] font-mono-tabular font-semibold"
+                            >
+                              {att.ref} · {att.name}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1692,7 +1841,10 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     {wn.hasException && (
                       <button
                         type="button"
+                        disabled={wn.status !== 'Cleared'}
+                        title={wn.status !== 'Cleared' ? 'Approve & Clear workpaper before escalating' : 'Escalate cleared exception to Stage 03 finding'}
                         onClick={() => {
+                          if (wn.status !== 'Cleared') return;
                           setFndLinkedNote(wn.ref);
                           setFndTitle(wn.title);
                           setFndCondition(wn.observations || wn.conclusion);
@@ -1701,9 +1853,9 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                           setShowNewFindingModal(true);
                           onSelectSubTab('findings');
                         }}
-                        className="px-2.5 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-100/60 dark:hover:bg-purple-500/20 border border-[#542D84]/40 text-[#542D84] dark:text-purple-300 rounded text-xs font-semibold cursor-pointer whitespace-nowrap"
+                        className="px-2.5 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-100/60 dark:hover:bg-purple-500/20 border border-[#542D84]/40 text-[#542D84] dark:text-purple-300 rounded text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
                       >
-                        + Escalate to finding
+                        {wn.status === 'Cleared' ? '+ Escalate to finding' : 'Clear note to escalate'}
                       </button>
                     )}
                     <button
@@ -1785,6 +1937,11 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                       Linked: {fnd.linkedNoteRef}
                     </span>
                     <h4 className="text-[15px] font-bold text-slate-900 dark:text-purple-50">{fnd.title}</h4>
+                    {fnd.isRecurring && (
+                      <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200 text-[11px] font-semibold">
+                        Recurring{fnd.priorFindingRef ? ` (${fnd.priorFindingRef})` : ''}
+                      </span>
+                    )}
                   </div>
                   <span className="text-xs font-semibold text-[#492785] dark:text-purple-300 bg-[#E4DDF8] dark:bg-purple-500/25 px-2.5 py-0.5 rounded-full">
                     {fnd.status}
@@ -1812,6 +1969,20 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     <strong className="text-slate-900 dark:text-purple-50">5. Audit Recommendation:</strong>{' '}
                     {fnd.recommendation}
                   </div>
+                  {(fnd.actionPlan || (fnd.actionPlans?.length ?? 0) > 0) && (
+                    <div className="md:col-span-2 pt-1 border-t border-slate-200/80 dark:border-purple-300/15 space-y-1">
+                      <strong className="text-slate-900 dark:text-purple-50 block">Management Action Plans:</strong>
+                      {fnd.actionPlan && <div>{fnd.actionPlan}</div>}
+                      {(fnd.actionPlans ?? []).map((ap) => (
+                        <div key={ap.id} className="text-[11px] bg-white/70 dark:bg-white/[0.04] px-2 py-1 rounded flex flex-wrap justify-between gap-2">
+                          <span>{ap.description}</span>
+                          <span className="font-mono-tabular text-slate-600 dark:text-purple-300">
+                            Issue Owner: {ap.issueOwnerAccountable} · Action Owner: {ap.actionOwnerResponsible} · Due {ap.targetDate} ({ap.status})
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
@@ -1819,6 +1990,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     Action Owner: <strong className="text-slate-900 dark:text-purple-50">{fnd.owner}</strong> ·
                     Target Remediation Date:{' '}
                     <strong className="font-mono-tabular text-slate-900 dark:text-purple-50">{fnd.targetDate}</strong>
+                    {(fnd.actionPlans?.length ?? 0) > 0 && ` · ${fnd.actionPlans!.length} linked action plan(s)`}
                   </div>
                   <div className="flex items-center gap-2">
                     <button
@@ -1827,7 +1999,10 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                         setEditingFindingPlan(fnd);
                         setPlanOwnerInput(fnd.owner);
                         setPlanDateInput(toDateInputValue(fnd.targetDate));
-                        setPlanResponseInput(fnd.recommendation);
+                        setPlanResponseInput(fnd.actionPlan || fnd.recommendation);
+                        setPlanIsRecurring(Boolean(fnd.isRecurring));
+                        setPlanPriorRef(fnd.priorFindingRef || '');
+                        setPlanActionPlans(fnd.actionPlans ?? []);
                         onSelectSubTab('auditee');
                       }}
                       className="px-3 py-1 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 border border-slate-300/90 dark:border-purple-300/25 rounded font-semibold text-slate-700 dark:text-purple-200 cursor-pointer"
@@ -2064,7 +2239,10 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                             setEditingFindingPlan(f);
                             setPlanOwnerInput(f.owner);
                             setPlanDateInput(toDateInputValue(f.targetDate));
-                            setPlanResponseInput(f.recommendation);
+                            setPlanResponseInput(f.actionPlan || f.recommendation);
+                            setPlanIsRecurring(Boolean(f.isRecurring));
+                            setPlanPriorRef(f.priorFindingRef || '');
+                            setPlanActionPlans(f.actionPlans ?? []);
                           }}
                           className="px-2.5 py-1 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 border border-slate-300/90 dark:border-purple-300/25 rounded font-semibold text-slate-800 dark:text-purple-100 cursor-pointer"
                         >
@@ -2085,14 +2263,14 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                      Action Owner (Unit Head)
+                      Accountable Issue Owner (Unit Head)
                     </label>
                     <select
                       value={planOwnerInput}
                       onChange={(e) => setPlanOwnerInput(e.target.value)}
                       className="w-full px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded text-slate-900 dark:text-purple-50"
                     >
-                      <option value="">Select action owner</option>
+                      <option value="">Select issue owner</option>
                       {planOwnerInput && !assignableOwners.some((o) => o.label === planOwnerInput) && (
                         <option value={planOwnerInput}>{planOwnerInput}</option>
                       )}
@@ -2125,40 +2303,32 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                   </div>
                   <div>
                     <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                      Commitment Status
+                      Recurring Finding Tag
                     </label>
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        disabled={!planDateInput}
-                        onClick={() => {
-                          onUpdateFindingStatus?.(
-                            eng.id,
-                            editingFindingPlan.id,
-                            'Action plan submitted',
-                            sanitizeText(planOwnerInput, 80),
-                            formatDateForDisplay(sanitizeText(planDateInput, 40))
-                          );
-                          setEditingFindingPlan(null);
-                          notify(`Management action plan committed for ${editingFindingPlan.ref}.`);
-                        }}
-                        className="px-3.5 py-1.5 bg-[#542D84] text-white font-semibold rounded cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                      >
-                        Save &amp; commit plan
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEditingFindingPlan(null)}
-                        className="px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 text-slate-700 dark:text-purple-200 font-semibold rounded cursor-pointer"
-                      >
-                        Cancel
-                      </button>
+                    <div className="flex items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={planIsRecurring}
+                          onChange={(e) => setPlanIsRecurring(e.target.checked)}
+                        />
+                        <span>Recurring</span>
+                      </label>
+                      {planIsRecurring && (
+                        <input
+                          type="text"
+                          value={planPriorRef}
+                          onChange={(e) => setPlanPriorRef(e.target.value)}
+                          placeholder="Prior ref (e.g. FN-2025-02)"
+                          className="flex-1 px-2 py-1 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/85 dark:bg-[#1B1330]/85"
+                        />
+                      )}
                     </div>
                   </div>
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                    Agreed Corrective Action Plan Details
+                    Agreed Corrective Action Plan Summary
                   </label>
                   <input
                     type="text"
@@ -2166,6 +2336,138 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     onChange={(e) => setPlanResponseInput(e.target.value)}
                     className="w-full px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded"
                   />
+                </div>
+                <div className="p-3 rounded border border-slate-200/80 dark:border-purple-300/15 bg-white/60 dark:bg-white/[0.02] space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-800 dark:text-purple-100">
+                      Action Plan Breakdown ({planActionPlans.length} deliverable{planActionPlans.length === 1 ? '' : 's'})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPlanActionPlans((prev) => [
+                          ...prev,
+                          {
+                            id: `ap-${Date.now()}-${prev.length + 1}`,
+                            description: '',
+                            issueOwnerAccountable: planOwnerInput || editingFindingPlan.owner,
+                            actionOwnerResponsible: planOwnerInput || editingFindingPlan.owner,
+                            targetDate: planDateInput || toDateInputValue(editingFindingPlan.targetDate),
+                            status: 'Open',
+                          },
+                        ])
+                      }
+                      className="px-2.5 py-1 bg-[#492785] text-white rounded text-[11px] font-semibold cursor-pointer"
+                    >
+                      + Add action plan item
+                    </button>
+                  </div>
+                  {planActionPlans.map((ap, idx) => (
+                    <div key={ap.id} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center bg-white/80 dark:bg-white/[0.04] p-2 rounded">
+                      <input
+                        type="text"
+                        value={ap.description}
+                        onChange={(e) =>
+                          setPlanActionPlans((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, description: e.target.value } : row))
+                          )
+                        }
+                        placeholder="Action plan deliverable..."
+                        className="sm:col-span-4 px-2 py-1 border border-slate-300/90 dark:border-purple-300/25 rounded"
+                      />
+                      <select
+                        aria-label="Accountable Issue Owner"
+                        value={ap.issueOwnerAccountable}
+                        onChange={(e) =>
+                          setPlanActionPlans((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, issueOwnerAccountable: e.target.value } : row))
+                          )
+                        }
+                        className="sm:col-span-3 px-2 py-1 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                      >
+                        <option value="">Issue Owner (Accountable)...</option>
+                        {assignableOwners.map((o) => (
+                          <option key={`ap-io-${o.key}`} value={o.label}>{o.label}</option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label="Responsible Action Owner"
+                        value={ap.actionOwnerResponsible}
+                        onChange={(e) =>
+                          setPlanActionPlans((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, actionOwnerResponsible: e.target.value } : row))
+                          )
+                        }
+                        className="sm:col-span-3 px-2 py-1 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                      >
+                        <option value="">Action Owner (Responsible)...</option>
+                        {assignableOwners.map((o) => (
+                          <option key={`ap-ao-${o.key}`} value={o.label}>{o.label}</option>
+                        ))}
+                      </select>
+                      <div className="sm:col-span-2 flex items-center gap-1">
+                        <input
+                          type="date"
+                          value={toDateInputValue(ap.targetDate)}
+                          onChange={(e) =>
+                            setPlanActionPlans((prev) =>
+                              prev.map((row, i) => (i === idx ? { ...row, targetDate: e.target.value } : row))
+                            )
+                          }
+                          className="w-full px-1.5 py-1 border border-slate-300/90 dark:border-purple-300/25 rounded"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setPlanActionPlans((prev) => prev.filter((_, i) => i !== idx))}
+                          className="text-rose-600 font-bold px-1 cursor-pointer"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingFindingPlan(null)}
+                    className="px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 text-slate-700 dark:text-purple-200 font-semibold rounded cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!planDateInput}
+                    onClick={() => {
+                      const cleanOwner = sanitizeText(planOwnerInput, 80);
+                      const cleanDate = formatDateForDisplay(sanitizeText(planDateInput, 40));
+                      if (onUpdateFinding) {
+                        onUpdateFinding(eng.id, {
+                          ...editingFindingPlan,
+                          status: 'Action plan submitted',
+                          owner: cleanOwner || editingFindingPlan.owner,
+                          targetDate: cleanDate,
+                          actionPlan: sanitizeMultiline(planResponseInput, 800) || editingFindingPlan.recommendation,
+                          isRecurring: planIsRecurring,
+                          priorFindingRef: planIsRecurring ? sanitizeText(planPriorRef, 80) || undefined : undefined,
+                          actionPlans: planActionPlans.filter((p) => p.description.trim()),
+                        });
+                      } else {
+                        onUpdateFindingStatus?.(
+                          eng.id,
+                          editingFindingPlan.id,
+                          'Action plan submitted',
+                          cleanOwner,
+                          cleanDate
+                        );
+                      }
+                      setEditingFindingPlan(null);
+                      notify(`Management action plan committed for ${editingFindingPlan.ref}.`);
+                    }}
+                    className="px-3.5 py-1.5 bg-[#542D84] text-white font-semibold rounded cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    Save &amp; commit plan
+                  </button>
                 </div>
               </div>
             )}
@@ -2568,8 +2870,8 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
-              {['All folders', 'Final report', 'Working paper evidence', 'Planning & memos'].map(
+            <div className="flex flex-wrap items-center gap-2">
+              {['All folders', 'Working papers', 'Final report', 'Working paper evidence', 'Planning & memos'].map(
                 (fld) => (
                   <button
                     key={fld}
@@ -2632,6 +2934,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                 onChange={(e) => setUploadFolder(e.target.value)}
                 className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl"
               >
+                <option value="Working papers">Working papers</option>
                 <option value="Working paper evidence">Working paper evidence</option>
                 <option value="Final report">Final report</option>
                 <option value="Planning & memos">Planning &amp; memos</option>
@@ -3006,6 +3309,209 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
               </table>
             </div>
           </div>
+
+          {/* Custom Report Annexes (FW-09) */}
+          <div className="pt-3 border-t border-slate-200/85 dark:border-purple-300/15 space-y-3 text-xs">
+            <h4 className="font-bold text-slate-900 dark:text-purple-50 uppercase tracking-wider">
+              Additional Report Annexes ({(eng.reportWorkflow?.customAnnexes ?? []).length})
+            </h4>
+            {(eng.reportWorkflow?.customAnnexes ?? []).length > 0 && (
+              <div className="space-y-2">
+                {(eng.reportWorkflow?.customAnnexes ?? []).map((annex) => (
+                  <div key={annex.id} className="p-3 rounded-md border border-slate-200/80 dark:border-purple-300/15 bg-white/60 dark:bg-white/[0.03] flex items-start justify-between gap-3">
+                    <div>
+                      <div className="font-bold text-slate-900 dark:text-purple-50">
+                        <span className="font-mono-tabular text-[#492785] dark:text-purple-300 mr-1.5">{annex.label}:</span>
+                        {annex.title}
+                      </div>
+                      <p className="text-slate-600 dark:text-purple-200 mt-1">{annex.content}</p>
+                      {annex.fileName && (
+                        <div className="text-[11px] font-mono-tabular text-[#492785] dark:text-purple-300 mt-1">
+                          Attached artifact: {annex.fileName}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextAnnexes = (eng.reportWorkflow?.customAnnexes ?? []).filter((a) => a.id !== annex.id);
+                        saveEngagementPatch({
+                          reportWorkflow: {
+                            ...(eng.reportWorkflow ?? { includedFindings: {} }),
+                            customAnnexes: nextAnnexes,
+                          },
+                        }, `Removed ${annex.label} (${annex.title})`);
+                      }}
+                      className="text-rose-600 font-semibold cursor-pointer"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end bg-white/50 dark:bg-white/[0.02] p-3 rounded border border-slate-200/75 dark:border-purple-300/15">
+              <div className="sm:col-span-3">
+                <label className="block font-semibold mb-1">Annex Title</label>
+                <input
+                  type="text"
+                  value={newAnnexTitle}
+                  onChange={(e) => setNewAnnexTitle(e.target.value)}
+                  placeholder="e.g. Sampling Methodology"
+                  className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                />
+              </div>
+              <div className="sm:col-span-5">
+                <label className="block font-semibold mb-1">Content / Scope Notes</label>
+                <input
+                  type="text"
+                  value={newAnnexContent}
+                  onChange={(e) => setNewAnnexContent(e.target.value)}
+                  placeholder="Narrative or supporting schedule summary..."
+                  className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-semibold mb-1">File Ref (optional)</label>
+                <input
+                  type="text"
+                  value={newAnnexFileName}
+                  onChange={(e) => setNewAnnexFileName(e.target.value)}
+                  placeholder="Schedule_B.xlsx"
+                  className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <button
+                  type="button"
+                  disabled={!newAnnexTitle.trim() || !newAnnexContent.trim()}
+                  onClick={() => {
+                    const existing = eng.reportWorkflow?.customAnnexes ?? [];
+                    const letter = String.fromCharCode(66 + existing.length);
+                    const nextAnnex: ReportAnnex = {
+                      id: `annex-${Date.now()}`,
+                      label: `Annex ${letter}`,
+                      title: sanitizeText(newAnnexTitle, 120),
+                      content: sanitizeMultiline(newAnnexContent, 1000),
+                      fileName: sanitizeText(newAnnexFileName, 120) || undefined,
+                      createdAt: formatDateForDisplay(new Date().toISOString().slice(0, 10)),
+                      createdBy: currentUser.name,
+                    };
+                    saveEngagementPatch({
+                      reportWorkflow: {
+                        ...(eng.reportWorkflow ?? { includedFindings: {} }),
+                        customAnnexes: [...existing, nextAnnex],
+                      },
+                    }, `Added ${nextAnnex.label}: ${nextAnnex.title}`);
+                    setNewAnnexTitle('');
+                    setNewAnnexContent('');
+                    setNewAnnexFileName('');
+                    notify(`${nextAnnex.label} added to report.`);
+                  }}
+                  className="w-full px-3 py-1.5 bg-[#492785] text-white font-semibold rounded cursor-pointer disabled:opacity-50"
+                >
+                  + Add Annex
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Inline Report Section Comments (FW-08) */}
+          <div className="pt-3 border-t border-slate-200/85 dark:border-purple-300/15 space-y-3 text-xs">
+            <h4 className="font-bold text-slate-900 dark:text-purple-50 uppercase tracking-wider">
+              Inline Report Section Review Comments ({(eng.reportWorkflow?.sectionComments ?? []).length})
+            </h4>
+            {(eng.reportWorkflow?.sectionComments ?? []).length > 0 && (
+              <div className="space-y-1.5">
+                {(eng.reportWorkflow?.sectionComments ?? []).map((sc) => (
+                  <div key={sc.id} className={`p-2.5 rounded border flex flex-wrap items-start justify-between gap-2 ${sc.resolved ? 'bg-emerald-50/60 dark:bg-emerald-500/10 border-emerald-200/80' : 'bg-white/65 dark:bg-white/[0.03] border-slate-200/80 dark:border-purple-300/15'}`}>
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="px-1.5 py-0.5 rounded bg-purple-100/70 dark:bg-purple-500/20 text-[#492785] dark:text-purple-200 font-semibold text-[10.5px]">
+                          {sc.sectionLabel}
+                        </span>
+                        <strong className="text-slate-900 dark:text-purple-50">{sc.by}</strong>
+                        <span className="text-slate-400">({sc.at})</span>
+                        {sc.resolved && <span className="text-emerald-700 font-semibold">Resolved</span>}
+                      </div>
+                      <p className="mt-1 text-slate-700 dark:text-purple-100">{sc.text}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextList = (eng.reportWorkflow?.sectionComments ?? []).map((item) =>
+                          item.id === sc.id ? { ...item, resolved: !item.resolved } : item
+                        );
+                        saveEngagementPatch({
+                          reportWorkflow: {
+                            ...(eng.reportWorkflow ?? { includedFindings: {} }),
+                            sectionComments: nextList,
+                          },
+                        });
+                      }}
+                      className="px-2 py-0.5 border border-slate-300/90 dark:border-purple-300/25 rounded text-[11px] font-semibold cursor-pointer"
+                    >
+                      {sc.resolved ? 'Reopen' : 'Resolve'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="flex flex-col sm:flex-row gap-2">
+              <select
+                aria-label="Report section"
+                value={reportCommentSectionKey}
+                onChange={(e) => setReportCommentSectionKey(e.target.value)}
+                className="sm:w-56 px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+              >
+                <option value="exec-summary">Executive Summary & Opinion</option>
+                <option value="annex-a">Annex A — Findings Scope</option>
+                {(eng.reportWorkflow?.customAnnexes ?? []).map((a) => (
+                  <option key={a.id} value={a.id}>{a.label}: {a.title}</option>
+                ))}
+              </select>
+              <input
+                type="text"
+                value={reportCommentText}
+                onChange={(e) => setReportCommentText(e.target.value)}
+                placeholder="Add inline comment on this report section..."
+                className="flex-1 px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+              />
+              <button
+                type="button"
+                disabled={!reportCommentText.trim()}
+                onClick={() => {
+                  const sectionMap: Record<string, string> = {
+                    'exec-summary': 'Executive Summary & Opinion',
+                    'annex-a': 'Annex A — Findings Scope',
+                  };
+                  (eng.reportWorkflow?.customAnnexes ?? []).forEach((a) => {
+                    sectionMap[a.id] = `${a.label}: ${a.title}`;
+                  });
+                  const newComment: ReportSectionComment = {
+                    id: `rsc-${Date.now()}`,
+                    sectionKey: reportCommentSectionKey,
+                    sectionLabel: sectionMap[reportCommentSectionKey] || reportCommentSectionKey,
+                    by: currentUser.name,
+                    role: currentUser.roleTitle,
+                    at: formatDateForDisplay(new Date().toISOString().slice(0, 10)),
+                    text: sanitizeMultiline(reportCommentText, 600),
+                    resolved: false,
+                  };
+                  saveEngagementPatch({
+                    reportWorkflow: {
+                      ...(eng.reportWorkflow ?? { includedFindings: {} }),
+                      sectionComments: [...(eng.reportWorkflow?.sectionComments ?? []), newComment],
+                    },
+                  }, `Commented on report section ${newComment.sectionLabel}`);
+                  setReportCommentText('');
+                }}
+                className="px-3 py-1.5 bg-[#492785] text-white font-semibold rounded cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                Add section comment
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -3085,6 +3591,53 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             {editingNoteInModal ? (
               <div className="p-3.5 bg-white/60 dark:bg-white/[0.04] rounded-md border border-slate-200/85 dark:border-purple-300/15 space-y-2.5">
                 <div>
+                  <label className="block font-semibold mb-1">Test Objective</label>
+                  <input
+                    type="text"
+                    value={editNoteObjective}
+                    onChange={(e) => setEditNoteObjective(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded"
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block font-semibold mb-1">Scope</label>
+                    <input
+                      type="text"
+                      value={editNoteScope}
+                      onChange={(e) => setEditNoteScope(e.target.value)}
+                      className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Sampling</label>
+                    <input
+                      type="text"
+                      value={editNoteSampling}
+                      onChange={(e) => setEditNoteSampling(e.target.value)}
+                      className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Data Source</label>
+                    <input
+                      type="text"
+                      value={editNoteDataSource}
+                      onChange={(e) => setEditNoteDataSource(e.target.value)}
+                      className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Policy / Standard Reference</label>
+                    <input
+                      type="text"
+                      value={editNotePolicyRef}
+                      onChange={(e) => setEditNotePolicyRef(e.target.value)}
+                      className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded"
+                    />
+                  </div>
+                </div>
+                <div>
                   <label className="block font-semibold mb-1">Testing Procedure</label>
                   <textarea
                     rows={2}
@@ -3099,6 +3652,15 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     rows={2}
                     value={editNoteObs}
                     onChange={(e) => setEditNoteObs(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Auditee Comments</label>
+                  <input
+                    type="text"
+                    value={editNoteAuditeeComments}
+                    onChange={(e) => setEditNoteAuditeeComments(e.target.value)}
                     className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded"
                   />
                 </div>
@@ -3142,6 +3704,12 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                       ];
                       persistWorkingNote({
                         ...selectedNoteModal,
+                        testObjective: sanitizeMultiline(editNoteObjective, 600) || undefined,
+                        scope: sanitizeMultiline(editNoteScope, 600) || undefined,
+                        sampling: sanitizeText(editNoteSampling, 300) || undefined,
+                        dataSource: sanitizeText(editNoteDataSource, 300) || undefined,
+                        policyReference: sanitizeText(editNotePolicyRef, 300) || undefined,
+                        auditeeComments: sanitizeMultiline(editNoteAuditeeComments, 800) || undefined,
                         testingProcedure: sanitizeMultiline(editNoteProc, 1000),
                         observations: sanitizeMultiline(editNoteObs, 1000),
                         conclusion: editNoteConc,
@@ -3161,6 +3729,16 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
               </div>
             ) : (
               <div className="p-3 bg-white/55 dark:bg-white/[0.04] rounded border border-slate-200/85 dark:border-purple-300/15 space-y-2">
+                {(selectedNoteModal.testObjective || selectedNoteModal.scope || selectedNoteModal.sampling || selectedNoteModal.dataSource || selectedNoteModal.policyReference) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pb-2 border-b border-slate-200/75 dark:border-purple-300/15 text-[11px]">
+                    {selectedNoteModal.testObjective && <div><strong>Objective:</strong> {selectedNoteModal.testObjective}</div>}
+                    {selectedNoteModal.scope && <div><strong>Scope:</strong> {selectedNoteModal.scope}</div>}
+                    {selectedNoteModal.sampling && <div><strong>Sampling:</strong> {selectedNoteModal.sampling}</div>}
+                    {selectedNoteModal.dataSource && <div><strong>Data Source:</strong> {selectedNoteModal.dataSource}</div>}
+                    {selectedNoteModal.policyReference && <div><strong>Policy Reference:</strong> {selectedNoteModal.policyReference}</div>}
+                    {selectedNoteModal.auditeeComments && <div><strong>Auditee Comments:</strong> {selectedNoteModal.auditeeComments}</div>}
+                  </div>
+                )}
                 <div>
                   <strong className="text-slate-900 dark:text-purple-50">Testing Procedure:</strong>
                   <p className="text-slate-700 dark:text-purple-200 mt-0.5">
@@ -3184,6 +3762,12 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        setEditNoteObjective(selectedNoteModal.testObjective || '');
+                        setEditNoteScope(selectedNoteModal.scope || '');
+                        setEditNoteSampling(selectedNoteModal.sampling || '');
+                        setEditNoteDataSource(selectedNoteModal.dataSource || '');
+                        setEditNotePolicyRef(selectedNoteModal.policyReference || '');
+                        setEditNoteAuditeeComments(selectedNoteModal.auditeeComments || '');
                         setEditNoteProc(selectedNoteModal.testingProcedure);
                         setEditNoteObs(selectedNoteModal.observations || '');
                         setEditNoteConc(selectedNoteModal.conclusion || 'Not concluded');
@@ -3197,6 +3781,91 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                 )}
               </div>
             )}
+
+            {/* Supporting Attachments (FW-03 & FW-07) */}
+            <div className="border border-slate-200/80 dark:border-purple-300/15 rounded-md p-2.5 bg-white/45 dark:bg-white/[0.02] space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-slate-800 dark:text-purple-100">
+                  Workpaper Attachments ({(selectedNoteModal.attachments ?? []).length}) — auto-stored in &ldquo;Working papers&rdquo;
+                </span>
+              </div>
+              {(selectedNoteModal.attachments ?? []).length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {(selectedNoteModal.attachments ?? []).map((att) => (
+                    <span
+                      key={att.id}
+                      className="px-2 py-0.5 rounded bg-purple-100/70 dark:bg-purple-500/20 text-[#492785] dark:text-purple-200 font-mono-tabular text-[11px]"
+                    >
+                      {att.ref} · {att.name} ({att.size || '—'})
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="px-2.5 py-1 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/85 dark:bg-[#24193E]/85 cursor-pointer font-semibold">
+                  Pick file
+                  <input
+                    type="file"
+                    className="sr-only"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (!f) return;
+                      const kb = Math.max(1, Math.round(f.size / 1024));
+                      setModalAttachName(f.name);
+                      setModalAttachSize(`${kb} KB`);
+                    }}
+                  />
+                </label>
+                <input
+                  type="text"
+                  value={modalAttachName}
+                  onChange={(e) => setModalAttachName(e.target.value)}
+                  placeholder="Attachment filename (e.g. Sample_Evidence.pdf)"
+                  className="flex-1 px-2.5 py-1 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/85 dark:bg-[#24193E]/85"
+                />
+                <button
+                  type="button"
+                  disabled={!modalAttachName.trim()}
+                  onClick={() => {
+                    const check = validateFileUpload(modalAttachName.trim(), 240);
+                    if (!check.valid) {
+                      setSecurityBanner(`OWASP File Security Policy: ${check.error}`);
+                      return;
+                    }
+                    const nowStr = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+                    const existingAtt = selectedNoteModal.attachments ?? [];
+                    const attRef = `${selectedNoteModal.ref}-ATT-${String(existingAtt.length + 1).padStart(2, '0')}`;
+                    const fileId = createUniqueRecordId('af');
+                    const newAtt: WorkingNoteAttachment = {
+                      id: `att-${Date.now()}`,
+                      ref: attRef,
+                      fileId,
+                      name: check.sanitizedName,
+                      size: modalAttachSize,
+                      uploadedAt: nowStr,
+                      uploadedBy: currentUser.name,
+                    };
+                    onUploadFile?.(eng.id, {
+                      id: fileId,
+                      name: `${attRef} · ${check.sanitizedName}`,
+                      folder: 'Working papers',
+                      size: modalAttachSize,
+                      uploadedBy: currentUser.name,
+                      uploadedAt: nowStr,
+                    });
+                    persistWorkingNote(
+                      { ...selectedNoteModal, attachments: [...existingAtt, newAtt] },
+                      `Attached ${attRef} (${check.sanitizedName}) to ${selectedNoteModal.ref}`
+                    );
+                    setModalAttachName('');
+                    notify(`${attRef} saved to Working papers folder.`);
+                  }}
+                  className="px-2.5 py-1 bg-[#492785] text-white rounded font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  Attach
+                </button>
+              </div>
+            </div>
 
             {/* Version History Toggle */}
             {(selectedNoteModal.versions?.length ?? 0) > 0 && (
@@ -3225,33 +3894,156 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
               </div>
             )}
 
-            {/* Comment Thread */}
+            {/* Enhanced Comment Thread (FW-04: reply, edit, delete, reactions) */}
             {(selectedNoteModal.comments?.length ?? 0) > 0 && (
-              <div className="space-y-1.5 max-h-32 overflow-y-auto bg-white/50 dark:bg-white/[0.03] p-2.5 rounded border border-slate-200/80 dark:border-purple-300/15">
+              <div className="space-y-2 max-h-48 overflow-y-auto bg-white/50 dark:bg-white/[0.03] p-2.5 rounded border border-slate-200/80 dark:border-purple-300/15">
                 <div className="font-semibold text-slate-700 dark:text-purple-200">Discussion &amp; Review Thread</div>
-                {selectedNoteModal.comments!.map((c) => (
-                  <div key={c.id} className="text-[11px] text-slate-700 dark:text-purple-200">
-                    <strong className="text-slate-900 dark:text-purple-50">{c.by}</strong>{' '}
-                    <span className="text-slate-400">({c.at} · {c.visibility || 'Internal'}):</span> {c.text}
-                  </div>
-                ))}
+                {selectedNoteModal.comments!.map((c) => {
+                  const isReply = Boolean(c.parentId);
+                  const canModify = c.by === currentUser.name || currentUser.canApproveCAE;
+                  return (
+                    <div
+                      key={c.id}
+                      className={`text-[11px] text-slate-700 dark:text-purple-200 p-2 rounded border border-slate-200/70 dark:border-purple-300/10 bg-white/75 dark:bg-white/[0.03] ${
+                        isReply ? 'ml-5' : ''
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <strong className="text-slate-900 dark:text-purple-50">{c.by}</strong>{' '}
+                          <span className="text-slate-400">
+                            ({c.at} · {c.visibility || 'Internal'}{c.editedAt ? ` · edited ${c.editedAt}` : ''})
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setReplyingToCommentId(c.id)}
+                            className="text-[#492785] dark:text-purple-300 font-semibold cursor-pointer hover:underline"
+                          >
+                            Reply
+                          </button>
+                          {canModify && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingCommentId(c.id);
+                                  setEditingCommentText(c.text);
+                                }}
+                                className="text-slate-600 dark:text-purple-300 font-semibold cursor-pointer hover:underline"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextComments = (selectedNoteModal.comments ?? []).filter(
+                                    (item) => item.id !== c.id && item.parentId !== c.id
+                                  );
+                                  persistWorkingNote({ ...selectedNoteModal, comments: nextComments });
+                                }}
+                                className="text-rose-600 font-semibold cursor-pointer hover:underline"
+                              >
+                                Delete
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      {editingCommentId === c.id ? (
+                        <div className="mt-1.5 flex gap-1.5">
+                          <input
+                            type="text"
+                            value={editingCommentText}
+                            onChange={(e) => setEditingCommentText(e.target.value)}
+                            className="flex-1 px-2 py-1 border border-slate-300/90 rounded bg-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const clean = sanitizeMultiline(editingCommentText, 800);
+                              if (!clean) return;
+                              const nowStr = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+                              const nextComments = (selectedNoteModal.comments ?? []).map((item) =>
+                                item.id === c.id ? { ...item, text: clean, editedAt: nowStr } : item
+                              );
+                              persistWorkingNote({ ...selectedNoteModal, comments: nextComments });
+                              setEditingCommentId(null);
+                            }}
+                            className="px-2 py-1 bg-[#492785] text-white rounded font-semibold cursor-pointer"
+                          >
+                            Save
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="mt-0.5 leading-relaxed">{c.text}</div>
+                      )}
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                        {['👍', '✅', '👀', '⚠️', '❓'].map((emoji) => {
+                          const users = c.reactions?.[emoji] ?? [];
+                          const active = users.includes(currentUser.name);
+                          return (
+                            <button
+                              key={emoji}
+                              type="button"
+                              onClick={() => {
+                                const nextComments = (selectedNoteModal.comments ?? []).map((item) => {
+                                  if (item.id !== c.id) return item;
+                                  const prevMap = item.reactions ?? {};
+                                  const prevUsers = prevMap[emoji] ?? [];
+                                  const nextUsers = prevUsers.includes(currentUser.name)
+                                    ? prevUsers.filter((u) => u !== currentUser.name)
+                                    : [...prevUsers, currentUser.name];
+                                  return {
+                                    ...item,
+                                    reactions: { ...prevMap, [emoji]: nextUsers },
+                                  };
+                                });
+                                persistWorkingNote({ ...selectedNoteModal, comments: nextComments });
+                              }}
+                              className={`px-1.5 py-0.5 rounded border text-[10.5px] cursor-pointer ${
+                                active
+                                  ? 'bg-purple-100 border-[#492785] text-[#492785] font-semibold'
+                                  : 'bg-white/70 dark:bg-white/5 border-slate-200 dark:border-purple-300/20 text-slate-600 dark:text-purple-200'
+                              }`}
+                            >
+                              {emoji} {users.length > 0 ? users.length : ''}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
 
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <label className="font-semibold text-slate-700 dark:text-purple-200">
-                  Comment / Review Remarks ({currentUser.name})
+                  {replyingToCommentId ? 'Reply to comment' : `Comment / Review Remarks (${currentUser.name})`}
                 </label>
-                <select
-                  aria-label="Comment visibility"
-                  value={noteCommentVisibility}
-                  onChange={(e) => setNoteCommentVisibility(e.target.value as 'Internal' | 'Shared with auditee')}
-                  className="px-2 py-0.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 text-[11px]"
-                >
-                  <option value="Internal">Internal IA only</option>
-                  <option value="Shared with auditee">Shared with auditee</option>
-                </select>
+                <div className="flex items-center gap-2">
+                  {replyingToCommentId && (
+                    <button
+                      type="button"
+                      onClick={() => setReplyingToCommentId(null)}
+                      className="text-[11px] text-rose-600 font-semibold cursor-pointer"
+                    >
+                      Cancel reply
+                    </button>
+                  )}
+                  <select
+                    aria-label="Comment visibility"
+                    value={noteCommentVisibility}
+                    onChange={(e) => setNoteCommentVisibility(e.target.value as 'Internal' | 'Shared with auditee')}
+                    className="px-2 py-0.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 text-[11px]"
+                  >
+                    <option value="Internal">Internal IA only</option>
+                    <option value="Shared with auditee">Shared with auditee</option>
+                  </select>
+                </div>
               </div>
               <div className="flex gap-2">
                 <textarea
@@ -3279,10 +4071,12 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                           role: currentUser.headerSubtitle || currentUser.roleTitle,
                           text: clean,
                           visibility: noteCommentVisibility,
+                          parentId: replyingToCommentId || undefined,
                         },
                       ],
                     });
                     setReviewComment('');
+                    setReplyingToCommentId(null);
                     notify('Comment added.');
                   }}
                   className="px-3 py-1.5 bg-slate-700 hover:bg-slate-800 text-white rounded-md font-semibold cursor-pointer self-end disabled:opacity-50 whitespace-nowrap"
@@ -3393,44 +4187,143 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
           error={noteFormError}
         >
           {noteModalStep === 0 && (
-            <div className="space-y-3.5">
+            <div className="space-y-3">
+              {/* Reusable Template Loader (FW-02) */}
+              <div className="p-2.5 rounded-md bg-purple-50/75 dark:bg-purple-500/10 border border-purple-200/80 dark:border-purple-300/20 flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-[#492785] dark:text-purple-200">Workpaper Template:</span>
+                <select
+                  aria-label="Load working note template"
+                  value={selectedTemplateId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setSelectedTemplateId(id);
+                    const tpl = workingNoteTemplates.find((t) => t.id === id);
+                    if (tpl) {
+                      if (!noteArea) setNoteArea(tpl.controlArea);
+                      if (tpl.testObjective) setNoteObjective(tpl.testObjective);
+                      if (tpl.scope) setNoteScope(tpl.scope);
+                      if (tpl.sampling) setNoteSampling(tpl.sampling);
+                      if (tpl.dataSource) setNoteDataSource(tpl.dataSource);
+                      if (tpl.policyReference) setNotePolicyRef(tpl.policyReference);
+                      if (tpl.testingProcedure) setNoteProc(tpl.testingProcedure);
+                      if (tpl.observations) setNoteObservations(tpl.observations);
+                      notify(`Loaded template "${tpl.name}".`);
+                    }
+                  }}
+                  className="flex-1 px-2.5 py-1 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 text-xs"
+                >
+                  <option value="">Load reusable template…</option>
+                  {workingNoteTemplates.map((tpl) => (
+                    <option key={tpl.id} value={tpl.id}>{tpl.name} ({tpl.controlArea})</option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                    Title *
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={160}
+                    value={noteTitle}
+                    onChange={(e) => setNoteTitle(e.target.value)}
+                    placeholder="e.g. Encryption key rotation verification"
+                    className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                    Control Area *
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={noteArea}
+                    onChange={(e) => setNoteArea(e.target.value)}
+                    placeholder="e.g. Cryptographic Controls"
+                    className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
+                  />
+                </div>
+              </div>
               <div>
                 <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                  Title *
+                  Test Objective *
                 </label>
-                <input
-                  type="text"
-                  maxLength={160}
-                  value={noteTitle}
-                  onChange={(e) => setNoteTitle(e.target.value)}
-                  placeholder="e.g. Encryption key rotation verification"
-                  className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
+                <textarea
+                  rows={2}
+                  maxLength={600}
+                  value={noteObjective}
+                  onChange={(e) => setNoteObjective(e.target.value)}
+                  placeholder="State what control objective is being verified."
+                  className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
                 />
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                  Control Area *
+                  Testing Scope &amp; Period *
                 </label>
                 <input
                   type="text"
-                  maxLength={100}
-                  value={noteArea}
-                  onChange={(e) => setNoteArea(e.target.value)}
-                  placeholder="e.g. Cryptographic Controls"
-                  className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
+                  maxLength={600}
+                  value={noteScope}
+                  onChange={(e) => setNoteScope(e.target.value)}
+                  placeholder="e.g. Jan–Sep 2026 population across core banking modules"
+                  className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
                 />
               </div>
             </div>
           )}
 
           {noteModalStep === 1 && (
-            <div className="space-y-3.5">
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                    Sampling *
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={300}
+                    value={noteSampling}
+                    onChange={(e) => setNoteSampling(e.target.value)}
+                    placeholder="e.g. 25 items random"
+                    className="w-full px-2.5 py-1.5 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                    Data Source *
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={300}
+                    value={noteDataSource}
+                    onChange={(e) => setNoteDataSource(e.target.value)}
+                    placeholder="e.g. Core DB / GL Extract"
+                    className="w-full px-2.5 py-1.5 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                    Policy Reference *
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={300}
+                    value={notePolicyRef}
+                    onChange={(e) => setNotePolicyRef(e.target.value)}
+                    placeholder="e.g. BSP Cir 982 §4"
+                    className="w-full px-2.5 py-1.5 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
+                  />
+                </div>
+              </div>
               <div>
                 <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                   Testing Procedure *
                 </label>
                 <textarea
-                  rows={3}
+                  rows={2}
                   maxLength={1000}
                   value={noteProc}
                   onChange={(e) => setNoteProc(e.target.value)}
@@ -3443,7 +4336,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                   Notes / Observations *
                 </label>
                 <textarea
-                  rows={3}
+                  rows={2}
                   maxLength={1000}
                   value={noteObservations}
                   onChange={(e) => setNoteObservations(e.target.value)}
@@ -3451,19 +4344,158 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                   className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
                 />
               </div>
-              <div>
-                <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                  Conclusion *
-                </label>
-                <select
-                  value={noteConclusion}
-                  onChange={(e) => setNoteConclusion(e.target.value as WorkingNote['conclusion'])}
-                  className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 focus:outline-none focus:border-[#492785]"
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                    Conclusion *
+                  </label>
+                  <select
+                    value={noteConclusion}
+                    onChange={(e) => setNoteConclusion(e.target.value as WorkingNote['conclusion'])}
+                    className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 focus:outline-none focus:border-[#492785]"
+                  >
+                    <option value="Not concluded">Not concluded</option>
+                    <option value="Satisfactory">Satisfactory</option>
+                    <option value="Exception noted">Exception noted</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                    Auditee Initial Comments (optional)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={600}
+                    value={noteAuditeeComments}
+                    onChange={(e) => setNoteAuditeeComments(e.target.value)}
+                    placeholder="Initial unit response during walkthrough..."
+                    className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md"
+                  />
+                </div>
+              </div>
+              {/* Supporting Evidence Attachments (FW-03 & FW-07) */}
+              <div className="p-2.5 rounded-md border border-slate-200/80 dark:border-purple-300/15 bg-white/60 dark:bg-white/[0.03] space-y-2">
+                <div className="font-semibold text-slate-700 dark:text-purple-200">
+                  Attach Supporting Evidence ({noteAttachments.length}) — auto-indexed to &ldquo;Working papers&rdquo; folder
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="px-2.5 py-1 border border-slate-300/90 rounded bg-white cursor-pointer font-semibold">
+                    Browse file
+                    <input
+                      type="file"
+                      className="sr-only"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (!f) return;
+                        const kb = Math.max(1, Math.round(f.size / 1024));
+                        const check = validateFileUpload(f.name, kb);
+                        if (!check.valid) {
+                          setNoteFormError(check.error || 'Unsupported file.');
+                          return;
+                        }
+                        setNoteAttachments((prev) => [
+                          ...prev,
+                          {
+                            id: `att-${Date.now()}`,
+                            ref: `WP-ATT-${String(prev.length + 1).padStart(2, '0')}`,
+                            name: check.sanitizedName,
+                            size: `${kb} KB`,
+                            uploadedAt: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
+                            uploadedBy: currentUser.name,
+                          },
+                        ]);
+                      }}
+                    />
+                  </label>
+                  <input
+                    type="text"
+                    value={noteAttachDraftName}
+                    onChange={(e) => setNoteAttachDraftName(e.target.value)}
+                    placeholder="Or enter file reference (e.g. Sample_Log.xlsx)"
+                    className="flex-1 px-2.5 py-1 border border-slate-300/90 rounded bg-white/90 dark:bg-[#24193E]/90"
+                  />
+                  <button
+                    type="button"
+                    disabled={!noteAttachDraftName.trim()}
+                    onClick={() => {
+                      const check = validateFileUpload(noteAttachDraftName.trim(), 200);
+                      if (!check.valid) {
+                        setNoteFormError(check.error || 'Invalid file name.');
+                        return;
+                      }
+                      setNoteAttachments((prev) => [
+                        ...prev,
+                        {
+                          id: `att-${Date.now()}`,
+                          ref: `WP-ATT-${String(prev.length + 1).padStart(2, '0')}`,
+                          name: check.sanitizedName,
+                          size: '200 KB',
+                          uploadedAt: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
+                          uploadedBy: currentUser.name,
+                        },
+                      ]);
+                      setNoteAttachDraftName('');
+                    }}
+                    className="px-2.5 py-1 bg-[#492785] text-white rounded font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    + Add ref
+                  </button>
+                </div>
+                {noteAttachments.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {noteAttachments.map((att) => (
+                      <span key={att.id} className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-purple-100/70 text-[#492785] text-[11px] font-mono-tabular">
+                        {att.name}
+                        <button
+                          type="button"
+                          onClick={() => setNoteAttachments((prev) => prev.filter((x) => x.id !== att.id))}
+                          className="text-rose-600 font-bold cursor-pointer"
+                        >
+                          ✕
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+              {/* Save Reusable Template (FW-02) */}
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <input
+                  type="text"
+                  value={newTemplateName}
+                  onChange={(e) => setNewTemplateName(e.target.value)}
+                  placeholder="Save current fields as reusable template name..."
+                  className="flex-1 px-2.5 py-1 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                />
+                <button
+                  type="button"
+                  disabled={!newTemplateName.trim() || !noteProc.trim()}
+                  onClick={() => {
+                    const tpl: WorkingNoteTemplate = {
+                      id: `wnt-${Date.now()}`,
+                      name: sanitizeText(newTemplateName, 100),
+                      controlArea: sanitizeText(noteArea, 100) || 'General',
+                      testObjective: sanitizeMultiline(noteObjective, 600) || undefined,
+                      scope: sanitizeMultiline(noteScope, 600) || undefined,
+                      sampling: sanitizeText(noteSampling, 300) || undefined,
+                      dataSource: sanitizeText(noteDataSource, 300) || undefined,
+                      policyReference: sanitizeText(notePolicyRef, 300) || undefined,
+                      testingProcedure: sanitizeMultiline(noteProc, 1000),
+                      observations: sanitizeMultiline(noteObservations, 1000) || undefined,
+                      conclusion: noteConclusion,
+                      createdBy: currentUser.name,
+                      updatedAt: new Date().toISOString().slice(0, 10),
+                    };
+                    const nextTpls = [...workingNoteTemplates, tpl];
+                    setWorkingNoteTemplates(nextTpls);
+                    saveMasterData('working_note_templates', nextTpls);
+                    setNewTemplateName('');
+                    notify(`Saved reusable template "${tpl.name}".`);
+                  }}
+                  className="px-2.5 py-1 border border-[#492785]/40 text-[#492785] dark:text-purple-200 rounded font-semibold cursor-pointer disabled:opacity-50"
                 >
-                  <option value="Not concluded">Not concluded</option>
-                  <option value="Satisfactory">Satisfactory</option>
-                  <option value="Exception noted">Exception noted</option>
-                </select>
+                  Save template
+                </button>
               </div>
             </div>
           )}
@@ -3555,18 +4587,44 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
-                  Linked Working Note *
+                  Linked Working Note (Cleared workpapers only) *
                 </label>
                 <select
                   value={fndLinkedNote}
                   onChange={(e) => setFndLinkedNote(e.target.value)}
                   className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 font-mono-tabular focus:outline-none focus:border-[#492785]"
                 >
-                  <option value="">Select supporting working note</option>
-                  {eng.workingNotes.map((note) => (
-                    <option key={note.id} value={note.ref}>{note.ref} · {note.title}</option>
-                  ))}
+                  <option value="">Select cleared supporting working note</option>
+                  {eng.workingNotes
+                    .filter((note) => note.status === 'Cleared')
+                    .map((note) => (
+                      <option key={note.id} value={note.ref}>{note.ref} · {note.title}</option>
+                    ))}
                 </select>
+                {eng.workingNotes.filter((n) => n.status === 'Cleared').length === 0 && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-1">
+                    Only Approved &amp; Cleared working notes can be escalated to Findings. Clear a workpaper in Review first.
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <label className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-purple-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={fndIsRecurring}
+                    onChange={(e) => setFndIsRecurring(e.target.checked)}
+                  />
+                  <span>Recurring finding from prior audit cycle</span>
+                </label>
+                {fndIsRecurring && (
+                  <input
+                    type="text"
+                    value={fndPriorRef}
+                    onChange={(e) => setFndPriorRef(e.target.value)}
+                    placeholder="Prior finding ref (e.g. FN-2025-04)"
+                    className="flex-1 px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                  />
+                )}
               </div>
             </div>
           )}
@@ -3683,6 +4741,80 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     className="w-full px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 focus:outline-none focus:border-[#492785]"
                   />
                 </div>
+              </div>
+              <div className="p-2.5 rounded border border-slate-200/80 dark:border-purple-300/15 bg-white/60 dark:bg-white/[0.03] space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-800 dark:text-purple-100">
+                    Additional Action Plans ({fndActionPlans.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFndActionPlans((prev) => [
+                        ...prev,
+                        {
+                          id: `ap-${Date.now()}-${prev.length + 1}`,
+                          description: '',
+                          issueOwnerAccountable: fndOwner,
+                          actionOwnerResponsible: fndOwner,
+                          targetDate: fndTargetDate,
+                          status: 'Open',
+                        },
+                      ])
+                    }
+                    className="px-2 py-0.5 bg-[#492785] text-white rounded text-[11px] font-semibold cursor-pointer"
+                  >
+                    + Add action plan
+                  </button>
+                </div>
+                {fndActionPlans.map((ap, idx) => (
+                  <div key={ap.id} className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 items-center">
+                    <input
+                      type="text"
+                      value={ap.description}
+                      onChange={(e) =>
+                        setFndActionPlans((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, description: e.target.value } : row))
+                        )
+                      }
+                      placeholder="Deliverable description..."
+                      className="px-2 py-1 border border-slate-300/90 rounded bg-white/90 dark:bg-[#24193E]/90"
+                    />
+                    <select
+                      value={ap.actionOwnerResponsible}
+                      onChange={(e) =>
+                        setFndActionPlans((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, actionOwnerResponsible: e.target.value } : row))
+                        )
+                      }
+                      className="px-2 py-1 border border-slate-300/90 rounded bg-white/90 dark:bg-[#24193E]/90"
+                    >
+                      <option value="">Responsible Action Owner...</option>
+                      {assignableOwners.map((o) => (
+                        <option key={`fap-${o.key}`} value={o.label}>{o.label}</option>
+                      ))}
+                    </select>
+                    <div className="flex gap-1">
+                      <input
+                        type="date"
+                        value={ap.targetDate}
+                        onChange={(e) =>
+                          setFndActionPlans((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, targetDate: e.target.value } : row))
+                          )
+                        }
+                        className="flex-1 px-2 py-1 border border-slate-300/90 rounded bg-white/90 dark:bg-[#24193E]/90"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setFndActionPlans((prev) => prev.filter((_, i) => i !== idx))}
+                        className="text-rose-600 font-bold px-1 cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           )}
@@ -4115,6 +5247,129 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                         + Add team member
                       </button>
                     </div>
+
+                    {/* Competency vs. Planned Engagement Matrix (EP-01) */}
+                    <div className="p-3.5 rounded-lg border border-slate-200/85 dark:border-purple-300/15 bg-white/60 dark:bg-white/[0.03] space-y-2">
+                      <div className="font-bold text-slate-900 dark:text-purple-50 uppercase tracking-wider">
+                        Competency vs. Planned Engagement ({eng.category} · {eng.department})
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {auditorPool.map((aud) => {
+                          const catWords = `${eng.category} ${eng.department}`.toLowerCase().split(/\W+/).filter((w) => w.length > 3);
+                          const skillsStr = (aud.skills || '').toLowerCase();
+                          const matched = catWords.some((w) => skillsStr.includes(w));
+                          const assigned = teamList.some((m) => m.name === aud.name);
+                          return (
+                            <div key={aud.name} className="p-2 rounded border border-slate-200/75 dark:border-purple-300/15 bg-white/75 dark:bg-white/[0.03] flex items-center justify-between gap-2">
+                              <div>
+                                <div className="font-semibold text-slate-900 dark:text-purple-50">{aud.name}</div>
+                                <div className="text-[11px] text-slate-500 dark:text-purple-300/75">
+                                  Skills: {aud.skills || 'General Audit'}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <span className={`px-2 py-0.5 rounded text-[10.5px] font-semibold ${matched ? 'bg-[#DCEFE2] text-[#1E6339]' : 'bg-slate-100 text-slate-600'}`}>
+                                  {matched ? 'Skill Match' : 'Cross-skill'}
+                                </span>
+                                {assigned && (
+                                  <span className="px-2 py-0.5 rounded bg-[#E4DDF8] text-[#492785] text-[10.5px] font-semibold">
+                                    Assigned
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Custom Team Sections (EP-02) */}
+                    <div className="p-3.5 rounded-lg border border-slate-200/85 dark:border-purple-300/15 bg-white/60 dark:bg-white/[0.03] space-y-2.5">
+                      <div className="font-bold text-slate-900 dark:text-purple-50 uppercase tracking-wider">
+                        Sub-Team Sections &amp; Specialist Workstreams ({(eng.teamSections ?? []).length})
+                      </div>
+                      {(eng.teamSections ?? []).map((sec) => (
+                        <div key={sec.id} className="p-2.5 rounded border border-slate-200/80 dark:border-purple-300/15 bg-white/80 dark:bg-white/[0.04] flex items-start justify-between gap-2">
+                          <div>
+                            <div className="font-bold text-slate-900 dark:text-purple-50">{sec.title}</div>
+                            {sec.notes && <div className="text-[11px] text-slate-600 dark:text-purple-200">{sec.notes}</div>}
+                            {(sec.memberNames?.length ?? 0) > 0 && (
+                              <div className="text-[11px] text-[#492785] dark:text-purple-300 mt-0.5 font-medium">
+                                Members: {sec.memberNames!.join(', ')}
+                              </div>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              saveEngagementPatch({
+                                teamSections: (eng.teamSections ?? []).filter((s) => s.id !== sec.id),
+                              }, `Removed team section: ${sec.title}`)
+                            }
+                            className="text-rose-600 font-semibold cursor-pointer"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ))}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end pt-1">
+                        <input
+                          type="text"
+                          value={newTeamSectionTitle}
+                          onChange={(e) => setNewTeamSectionTitle(e.target.value)}
+                          placeholder="Section title (e.g. IT General Controls)"
+                          className="px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                        />
+                        <input
+                          type="text"
+                          value={newTeamSectionNotes}
+                          onChange={(e) => setNewTeamSectionNotes(e.target.value)}
+                          placeholder="Workstream notes..."
+                          className="px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                        />
+                        <button
+                          type="button"
+                          disabled={!newTeamSectionTitle.trim()}
+                          onClick={() => {
+                            const sec: EngagementTeamSection = {
+                              id: `ts-${Date.now()}`,
+                              title: sanitizeText(newTeamSectionTitle, 100),
+                              notes: sanitizeText(newTeamSectionNotes, 200) || undefined,
+                              memberNames: newTeamSectionMembers,
+                            };
+                            saveEngagementPatch(
+                              { teamSections: [...(eng.teamSections ?? []), sec] },
+                              `Added team section: ${sec.title}`
+                            );
+                            setNewTeamSectionTitle('');
+                            setNewTeamSectionNotes('');
+                            setNewTeamSectionMembers([]);
+                            notify(`Team section "${sec.title}" added.`);
+                          }}
+                          className="px-3 py-1.5 bg-[#492785] text-white font-semibold rounded cursor-pointer disabled:opacity-50"
+                        >
+                          + Add Team Section
+                        </button>
+                      </div>
+                      {teamList.length > 0 && (
+                        <div className="flex flex-wrap gap-2 text-[11px]">
+                          {teamList.map((m) => (
+                            <label key={`sec-m-${m.name}`} className="inline-flex items-center gap-1 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={newTeamSectionMembers.includes(m.name)}
+                                onChange={(e) =>
+                                  setNewTeamSectionMembers((prev) =>
+                                    e.target.checked ? [...prev, m.name] : prev.filter((x) => x !== m.name)
+                                  )
+                                }
+                              />
+                              <span>{m.name}</span>
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -4267,6 +5522,165 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                           {eng.rescheduleHistory!.map((rh) => (
                             <div key={rh.id} className="text-[11px] text-slate-600 dark:text-purple-200/80">
                               {rh.at} by <strong>{rh.by}</strong>: {rh.oldStart}–{rh.oldEnd} → {rh.newStart}–{rh.newEnd} · {rh.reason}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Formal Engagement Revision, Rebaseline & Status Change Requests (EP-03) */}
+                    <div className="p-3.5 rounded-lg border border-slate-200/85 dark:border-purple-300/15 bg-white/60 dark:bg-white/[0.03] space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="font-bold text-slate-900 dark:text-purple-50 uppercase tracking-wider">
+                          Formal Revision, Rebaseline &amp; Deferral / Cancellation Requests
+                        </div>
+                        {eng.baselineSnapshot && (
+                          <span className="text-[11px] font-mono-tabular text-[#492785] dark:text-purple-300">
+                            Baseline locked {eng.baselineSnapshot.lockedAt}: {eng.baselineSnapshot.startDate}–{eng.baselineSnapshot.endDate} ({eng.baselineSnapshot.budgetedHours} hrs)
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                        <div>
+                          <label className="block font-semibold mb-1">Proposed Status</label>
+                          <select
+                            value={revStatus}
+                            onChange={(e) => setRevStatus(e.target.value as 'Planned' | 'Scheduled' | 'In progress' | 'Deferred' | 'Cancelled')}
+                            className="w-full px-2 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                          >
+                            <option value="Deferred">Deferred</option>
+                            <option value="Cancelled">Cancelled</option>
+                            <option value="Scheduled">Scheduled (Rebaseline)</option>
+                            <option value="In progress">In progress (Rebaseline)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block font-semibold mb-1">Revised Start</label>
+                          <input
+                            type="date"
+                            value={revStart}
+                            onChange={(e) => setRevStart(e.target.value)}
+                            className="w-full px-2 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold mb-1">Revised End</label>
+                          <input
+                            type="date"
+                            value={revEnd}
+                            onChange={(e) => setRevEnd(e.target.value)}
+                            className="w-full px-2 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold mb-1">Revised Hours</label>
+                          <input
+                            type="number"
+                            min={16}
+                            value={revHours}
+                            onChange={(e) => setRevHours(Number(e.target.value) || 0)}
+                            className="w-full px-2 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold mb-1">Justification *</label>
+                          <input
+                            type="text"
+                            value={revReason}
+                            onChange={(e) => setRevReason(e.target.value)}
+                            placeholder="Reason for revision..."
+                            className="w-full px-2 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          disabled={!revReason.trim()}
+                          onClick={() => {
+                            const req: EngagementRevisionRequest = {
+                              id: `rev-${Date.now()}`,
+                              requestedAt: formatDateForDisplay(new Date().toISOString().slice(0, 10)),
+                              requestedBy: currentUser.name,
+                              reason: sanitizeText(revReason, 300),
+                              newStart: revStart || undefined,
+                              newEnd: revEnd || undefined,
+                              newBudgetedHours: revHours || undefined,
+                              newStatus: revStatus,
+                              status: 'Pending',
+                            };
+                            saveEngagementPatch(
+                              { revisionRequests: [req, ...(eng.revisionRequests ?? [])] },
+                              `Submitted engagement revision request (${revStatus})`
+                            );
+                            setRevReason('');
+                            notify(`Revision request submitted for approval (${revStatus}).`);
+                          }}
+                          className="px-3.5 py-1.5 bg-[#492785] text-white font-semibold rounded cursor-pointer disabled:opacity-50"
+                        >
+                          Submit revision request
+                        </button>
+                      </div>
+                      {(eng.revisionRequests ?? []).length > 0 && (
+                        <div className="divide-y divide-slate-200/75 dark:divide-purple-300/15 border-t border-slate-200/80 dark:border-purple-300/15 pt-2">
+                          {(eng.revisionRequests ?? []).map((rr) => (
+                            <div key={rr.id} className="py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                              <div>
+                                <strong className="text-slate-900 dark:text-purple-50">
+                                  {rr.newStatus || 'Revision'} · {rr.status}
+                                </strong>{' '}
+                                by {rr.requestedBy} ({rr.requestedAt}) — {rr.reason}
+                                {rr.newStart && rr.newEnd ? ` · ${rr.newStart}→${rr.newEnd}` : ''}
+                                {rr.newBudgetedHours ? ` · ${rr.newBudgetedHours} hrs` : ''}
+                              </div>
+                              {rr.status === 'Pending' && (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const todayStr = formatDateForDisplay(new Date().toISOString().slice(0, 10));
+                                      const nextRevs = (eng.revisionRequests ?? []).map((x) =>
+                                        x.id === rr.id ? { ...x, status: 'Approved' as const, decidedAt: todayStr, decidedBy: currentUser.name } : x
+                                      );
+                                      saveEngagementPatch(
+                                        {
+                                          status: rr.newStatus || eng.status,
+                                          startDate: rr.newStart ? formatDateForDisplay(rr.newStart) : eng.startDate,
+                                          endDate: rr.newEnd ? formatDateForDisplay(rr.newEnd) : eng.endDate,
+                                          budgetedHours: rr.newBudgetedHours || eng.budgetedHours,
+                                          revisionRequests: nextRevs,
+                                          baselineSnapshot: {
+                                            lockedAt: todayStr,
+                                            lockedBy: currentUser.name,
+                                            startDate: rr.newStart ? formatDateForDisplay(rr.newStart) : eng.startDate,
+                                            endDate: rr.newEnd ? formatDateForDisplay(rr.newEnd) : eng.endDate,
+                                            budgetedHours: rr.newBudgetedHours || eng.budgetedHours,
+                                            status: rr.newStatus || eng.status,
+                                          },
+                                        },
+                                        `Approved engagement revision & locked new baseline (${rr.newStatus || eng.status})`
+                                      );
+                                      notify(`Approved revision request & updated baseline for ${eng.ref}.`);
+                                    }}
+                                    className="px-2.5 py-1 bg-emerald-700 text-white rounded font-semibold cursor-pointer"
+                                  >
+                                    Approve &amp; Rebaseline
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const todayStr = formatDateForDisplay(new Date().toISOString().slice(0, 10));
+                                      const nextRevs = (eng.revisionRequests ?? []).map((x) =>
+                                        x.id === rr.id ? { ...x, status: 'Rejected' as const, decidedAt: todayStr, decidedBy: currentUser.name } : x
+                                      );
+                                      saveEngagementPatch({ revisionRequests: nextRevs }, 'Rejected engagement revision request');
+                                    }}
+                                    className="px-2 py-1 border border-slate-300/90 rounded font-semibold cursor-pointer"
+                                  >
+                                    Reject
+                                  </button>
+                                </div>
+                              )}
                             </div>
                           ))}
                         </div>

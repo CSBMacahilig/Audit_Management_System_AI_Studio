@@ -12,7 +12,8 @@ export type MainTabId =
   | 'master-data'
   | 'settings'
   | 'setup'
-  | 'access';
+  | 'access'
+  | 'profile';
 
 export type EngagementSubTabId =
   | 'dashboard'
@@ -119,6 +120,10 @@ export interface UserProfile {
   /** PM-5          */ passwordHistory?: string[];    // last 6 hashed passwords (simulated)
   /** IA-4          */ mfaEnabled?: boolean;
   /** IA-11         */ isPrivileged?: boolean;        // admin/root accounts for OCISO register
+  /** Profile avatar */ avatarUrl?: string;
+  /** Assigned scope */ scope?: string;
+  /** Contact phone  */ phone?: string;
+  /** Profile notes  */ bio?: string;
 }
 
 export const USERS: UserProfile[] = [
@@ -367,6 +372,35 @@ export interface WorkingNoteComment {
   role: string;
   text: string;
   visibility?: 'Internal' | 'Shared with auditee';
+  parentId?: string;
+  editedAt?: string;
+  reactions?: Record<string, string[]>;
+}
+
+export interface WorkingNoteAttachment {
+  id: string;
+  ref: string;
+  fileId?: string;
+  name: string;
+  size?: string;
+  uploadedAt: string;
+  uploadedBy: string;
+}
+
+export interface WorkingNoteTemplate {
+  id: string;
+  name: string;
+  controlArea: string;
+  testObjective?: string;
+  scope?: string;
+  sampling?: string;
+  dataSource?: string;
+  policyReference?: string;
+  testingProcedure: string;
+  observations?: string;
+  conclusion?: string;
+  createdBy?: string;
+  updatedAt?: string;
 }
 
 export interface WorkingNote {
@@ -378,6 +412,12 @@ export interface WorkingNote {
   status: WorkingNoteStatus;
   hasException: boolean;
   updatedAt: string;
+  testObjective?: string;
+  scope?: string;
+  sampling?: string;
+  dataSource?: string;
+  policyReference?: string;
+  auditeeComments?: string;
   testingProcedure: string;
   observations?: string;
   conclusion: string;
@@ -387,9 +427,20 @@ export interface WorkingNote {
   sharedBy?: string;
   versions?: WorkingNoteVersion[];
   comments?: WorkingNoteComment[];
+  attachments?: WorkingNoteAttachment[];
   addedBy?: string;
   modifiedBy?: string;
   modifiedAt?: string;
+}
+
+export interface FindingActionPlan {
+  id: string;
+  description: string;
+  issueOwnerAccountable: string;
+  actionOwnerResponsible: string;
+  startDate?: string;
+  targetDate: string;
+  status: 'Open' | 'In progress' | 'Completed';
 }
 
 export interface AuditFinding {
@@ -407,6 +458,10 @@ export interface AuditFinding {
   targetDate: string;
   status: 'Open' | 'Action plan submitted' | 'In remediation' | 'Validated & Closed';
   linkedNoteRef: string;
+  isRecurring?: boolean;
+  priorFindingRef?: string;
+  actionPlan?: string;
+  actionPlans?: FindingActionPlan[];
   addedBy?: string;
   modifiedBy?: string;
   modifiedAt?: string;
@@ -503,6 +558,50 @@ export interface ReportWorkflowFindingEntry {
   exclusionReason?: string;
 }
 
+export interface EngagementTeamSection {
+  id: string;
+  title: string;
+  notes?: string;
+  memberNames?: string[];
+}
+
+export interface EngagementRevisionRequest {
+  id: string;
+  requestedAt: string;
+  requestedBy: string;
+  reason: string;
+  newStart?: string;
+  newEnd?: string;
+  newBudgetedHours?: number;
+  newStatus?: 'Planned' | 'Scheduled' | 'In progress' | 'Deferred' | 'Cancelled';
+  status: 'Pending' | 'Approved' | 'Rejected';
+  decidedAt?: string;
+  decidedBy?: string;
+  decisionNote?: string;
+}
+
+export interface ReportSectionComment {
+  id: string;
+  sectionKey: string;
+  sectionLabel: string;
+  by: string;
+  role: string;
+  at: string;
+  text: string;
+  resolved?: boolean;
+}
+
+export interface ReportAnnex {
+  id: string;
+  label: string;
+  title: string;
+  content: string;
+  fileRef?: string;
+  fileName?: string;
+  createdAt: string;
+  createdBy: string;
+}
+
 export interface EngagementReportWorkflow {
   includedFindings: Record<string, { included: boolean; exclusionReason?: string }>;
   leadReturnNote?: string;
@@ -514,6 +613,8 @@ export interface EngagementReportWorkflow {
   caeApprovedAt?: string;
   caeApprovedBy?: string;
   issuedFileId?: string;
+  sectionComments?: ReportSectionComment[];
+  customAnnexes?: ReportAnnex[];
 }
 
 export interface AuditFile {
@@ -577,11 +678,21 @@ export interface AuditEngagement {
   complexity?: string;
   cycleOf?: string;
   teamMembers?: EngagementTeamMember[];
+  teamSections?: EngagementTeamSection[];
   workflowMilestones?: EngagementMilestone[];
   preFieldworkDocs?: Record<PreFieldworkDocKey, PreFieldworkDoc>;
   documentRequests?: EngagementDocumentRequest[];
   auditeeContacts?: string[];
   rescheduleHistory?: EngagementRescheduleEntry[];
+  revisionRequests?: EngagementRevisionRequest[];
+  baselineSnapshot?: {
+    lockedAt: string;
+    lockedBy: string;
+    startDate: string;
+    endDate: string;
+    budgetedHours: number;
+    status: string;
+  };
   reportWorkflow?: EngagementReportWorkflow;
   addedBy?: string;
   modifiedBy?: string;
@@ -1567,6 +1678,22 @@ export const INITIAL_ENGAGEMENTS: AuditEngagement[] = [
   ...EXTRA_PLANNED_ENGAGEMENTS,
 ];
 
+export interface UniverseRiskCriterion {
+  id: string;
+  name: string;
+  weightPct: number;
+  likelihood: number;
+  impact: number;
+}
+
+export interface UniverseAttachment {
+  id: string;
+  name: string;
+  size: string;
+  uploadedAt: string;
+  uploadedBy: string;
+}
+
 export interface UniverseEntity {
   id: string;
   code: string;
@@ -1578,6 +1705,9 @@ export interface UniverseEntity {
   impact: number;
   riskScore: number;
   riskLevel: AuditRiskLevel;
+  riskCriteria?: UniverseRiskCriterion[];
+  overridingFactor?: string;
+  attachments?: UniverseAttachment[];
   lastAudited: string;
   nextDue: string;
   cycleMonths: number;
@@ -1787,6 +1917,9 @@ export interface UniverseRecord {
   nextDue: string;
   nextDueStatus: 'Overdue' | 'Due soon' | 'On track';
   riskNotes?: string;
+  riskCriteria?: UniverseRiskCriterion[];
+  overridingFactor?: string;
+  attachments?: UniverseAttachment[];
   addedBy?: string;
   modifiedBy?: string;
   modifiedAt?: string;
@@ -2316,16 +2449,18 @@ export type IssueWorkflowStatus =
   | 'For auditor review'
   | 'For engagement lead approval'
   | 'For independent review'
+  | 'For MAR approval'
   | 'Returned by auditor'
   | 'Rejected by engagement lead'
-  | 'Closed';
+  | 'Closed'
+  | 'Closed (MAR)';
 
 export interface IssueUpdateEntry {
   id: string;
   at: string;
   by: string;
   role: string;
-  kind: 'progress' | 'closure' | 'extension' | 'reassign' | 'decision';
+  kind: 'progress' | 'closure' | 'extension' | 'reassign' | 'decision' | 'mar';
   note: string;
   progressPct?: number;
   evidenceRef?: string;
@@ -2333,7 +2468,7 @@ export interface IssueUpdateEntry {
 
 export interface IssuePendingRequest {
   id: string;
-  kind: 'extension' | 'reassign' | 'closure';
+  kind: 'extension' | 'reassign' | 'closure' | 'mar';
   requestedAt: string;
   requestedBy: string;
   reason: string;
@@ -2341,6 +2476,9 @@ export interface IssuePendingRequest {
   requestedOwner?: string;
   requestedUnit?: string;
   evidenceRef?: string;
+  basisOfClosure?: string;
+  justification?: string;
+  mitigatingControls?: string;
   status: 'Pending' | 'Approved' | 'Rejected';
   decidedAt?: string;
   decidedBy?: string;
@@ -2366,6 +2504,10 @@ export interface IssueRegisterItem {
   actionPlanSummary: string;
   evidenceNote?: string;
   extensionReason?: string;
+  basisOfClosure?: string;
+  justification?: string;
+  mitigatingControls?: string;
+  marApprover?: string;
   progress?: number;
   monitor?: string;
   approver?: string;

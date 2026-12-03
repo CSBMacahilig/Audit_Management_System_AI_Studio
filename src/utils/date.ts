@@ -55,3 +55,59 @@ export function formatDateForDisplay(value?: string | null): string {
     year: 'numeric',
   });
 }
+
+export function parseFlexibleDateToIso(
+  value?: string | null,
+  fallbackYear = new Date().getFullYear()
+): string {
+  const trimmed = value?.trim() ?? '';
+  if (!trimmed) return '';
+
+  const isoPrefix = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (isoPrefix) {
+    const valid = toDateInputValue(isoPrefix[1]);
+    if (valid) return valid;
+  }
+
+  const direct = toDateInputValue(trimmed);
+  if (direct) return direct;
+
+  // Handle "23 Nov" / "15 Sept" / "4 Mar" without explicit year
+  const shortDayMonth = trimmed.match(/^(\d{1,2})\s+([a-z]+)$/i);
+  if (shortDayMonth) {
+    const [, dStr, mStr] = shortDayMonth;
+    const monthIndex = MONTHS.indexOf(mStr.slice(0, 3).toLowerCase());
+    if (monthIndex >= 0) {
+      const candidate = `${fallbackYear}-${String(monthIndex + 1).padStart(2, '0')}-${String(Number(dStr)).padStart(2, '0')}`;
+      if (toDateInputValue(candidate)) return candidate;
+    }
+  }
+
+  // Handle "Nov 23, 2026" or "Nov 23"
+  const monthFirst = trimmed.match(/^([a-z]+)\s+(\d{1,2})(?:,?\s*(\d{4}))?$/i);
+  if (monthFirst) {
+    const [, mStr, dStr, yStr] = monthFirst;
+    const monthIndex = MONTHS.indexOf(mStr.slice(0, 3).toLowerCase());
+    if (monthIndex >= 0) {
+      const yNum = yStr ? Number(yStr) : fallbackYear;
+      const candidate = `${yNum}-${String(monthIndex + 1).padStart(2, '0')}-${String(Number(dStr)).padStart(2, '0')}`;
+      if (toDateInputValue(candidate)) return candidate;
+    }
+  }
+
+  // Handle YYYY/MM/DD or MM/DD/YYYY
+  const slashMatch = trimmed.match(/^(\d{1,4})\/(\d{1,2})\/(\d{1,4})$/);
+  if (slashMatch) {
+    const [, a, b, c] = slashMatch;
+    if (a.length === 4) {
+      const candidate = `${a}-${b.padStart(2, '0')}-${c.padStart(2, '0')}`;
+      if (toDateInputValue(candidate)) return candidate;
+    } else if (c.length === 4) {
+      const candidate = `${c}-${a.padStart(2, '0')}-${b.padStart(2, '0')}`;
+      if (toDateInputValue(candidate)) return candidate;
+    }
+  }
+
+  return '';
+}
+

@@ -1,13 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
   ArrowRight,
   BookOpen,
   CheckCircle2,
+  Download,
   FileText,
+  GitCompare,
   Plus,
   RotateCcw,
   Sparkles,
+  Trash2,
   Users,
+  ArrowUpRight,
+  ShieldCheck,
 } from 'lucide-react';
 import { ModalPortal } from './ModalPortal';
 import { AuditTrailSection, FormSectionDef, SectionedModalForm } from './SectionedModalForm';
@@ -57,7 +63,12 @@ interface AuditeeDirItem {
   isActive?: boolean;
 }
 
-type PlanLifecycleStatus = 'Draft' | 'Submitted for approval' | 'Changes requested' | 'Approved';
+type PlanLifecycleStatus =
+  | 'Draft'
+  | 'Submitted for approval'
+  | 'Pending 2nd approval'
+  | 'Changes requested'
+  | 'Approved';
 
 interface PlanReviewHistoryEntry {
   status: PlanLifecycleStatus;
@@ -72,8 +83,48 @@ interface PlanReviewRecord {
   submittedAt?: string;
   reviewedBy?: string;
   reviewedAt?: string;
+  secondApprover?: string;
+  secondApprovedBy?: string;
+  secondApprovedAt?: string;
   comments?: string;
   history?: PlanReviewHistoryEntry[];
+}
+
+interface PlanBaselineRow {
+  id: string;
+  ref: string;
+  title: string;
+  lead: string;
+  startDate: string;
+  endDate: string;
+  budgetedHours: number;
+  status: string;
+}
+
+interface PlanBaselineSnapshot {
+  id: string;
+  label: string;
+  createdAt: string;
+  createdBy: string;
+  totalHours: number;
+  rows: PlanBaselineRow[];
+}
+
+interface PlanFileVersion {
+  id: string;
+  version: string;
+  title: string;
+  fileName: string;
+  createdAt: string;
+  createdBy: string;
+  archived?: boolean;
+  notes?: string;
+}
+
+interface PlanCustomSection {
+  id: string;
+  title: string;
+  body: string;
 }
 
 const DEFAULT_AUDIT_TYPES = [
@@ -101,6 +152,9 @@ interface AnnualPlanViewProps {
   preselectedEntityId?: string | null;
   onClearPreselectedEntity?: () => void;
   onOpenReadme?: () => void;
+  initialSearchQuery?: string | null;
+  onClearInitialSearch?: () => void;
+  onOpenUniverseEntity?: (entityName: string) => void;
   canEditPlan?: boolean;
   canApprovePlan?: boolean;
 }
@@ -120,12 +174,27 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
   preselectedEntityId,
   onClearPreselectedEntity,
   onOpenReadme,
+  initialSearchQuery,
+  onClearInitialSearch,
+  onOpenUniverseEntity,
   canEditPlan = true,
   canApprovePlan = true,
 }) => {
   const [selectedYear, setSelectedYear] = useState<string>('2026');
   const [searchQuery, setSearchQuery] = useState<string>('');
+
+  useEffect(() => {
+    if (initialSearchQuery && initialSearchQuery.trim()) {
+      setSearchQuery(initialSearchQuery.trim());
+      setStatusFilter('All');
+      setAuditTypeFilter('All');
+      setDivisionFilter('All');
+      onClearInitialSearch?.();
+    }
+  }, [initialSearchQuery, onClearInitialSearch]);
   const [statusFilter, setStatusFilter] = useState<string>('All');
+  const [auditTypeFilter, setAuditTypeFilter] = useState<string>('All');
+  const [divisionFilter, setDivisionFilter] = useState<string>('All');
   const [showNewModal, setShowNewModal] = useState<boolean>(false);
   const [newModalStep, setNewModalStep] = useState<number>(0);
   const [newModalError, setNewModalError] = useState<string | null>(null);
@@ -140,6 +209,18 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
   const [auditorsDirectory, setAuditorsDirectory] = useState<AuditorDirItem[]>([]);
   const [auditeeDirectory, setAuditeeDirectory] = useState<AuditeeDirItem[]>([]);
   const [sizingConfigs, setSizingConfigs] = useState<SizingConfig[]>(INITIAL_SIZING);
+
+  // AP-03 Baselines, AP-04 Versions, AP-05 Custom Plan Sections, AP-07 Resource Capacity
+  const [baselinesByYear, setBaselinesByYear] = useState<Record<string, PlanBaselineSnapshot[]>>({});
+  const [showCompareBaselinesModal, setShowCompareBaselinesModal] = useState(false);
+  const [selectedBaselineId, setSelectedBaselineId] = useState<string>('');
+  const [planVersionsByYear, setPlanVersionsByYear] = useState<Record<string, PlanFileVersion[]>>({});
+  const [newVersionNote, setNewVersionNote] = useState('');
+  const [newVersionUploadName, setNewVersionUploadName] = useState('');
+  const [planSectionsByYear, setPlanSectionsByYear] = useState<Record<string, PlanCustomSection[]>>({});
+  const [newSectionTitle, setNewSectionTitle] = useState('');
+  const [newSectionBody, setNewSectionBody] = useState('');
+  const [showCapacityPanel, setShowCapacityPanel] = useState(false);
 
   // Interactive Draft-from-Universe modal state
   const [showDraftModal, setShowDraftModal] = useState(false);
@@ -161,10 +242,38 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
   const autoFilledTitleRef = useRef<string>('');
   const autoFilledHoursRef = useRef<string>('');
 
+  const DEFAULT_PLAN_SECTIONS: PlanCustomSection[] = [
+    {
+      id: 'sec-mandate',
+      title: '1. Audit Mandate & Strategic Alignment',
+      body: 'Risk-based coverage aligned with BSP circular compliance, core banking resilience, and lending operational controls.',
+    },
+    {
+      id: 'sec-methodology',
+      title: '2. Risk Assessment & Resource Allocation Basis',
+      body: 'High-risk entities are scheduled on a 6–12 month cycle using weighted inherent risk scoring and auditor specialization.',
+    },
+  ];
+
   useEffect(() => {
     fetchMasterData<Record<string, PlanReviewRecord>>('annual_plan_reviews', {}).then((savedMap) => {
       if (savedMap && typeof savedMap === 'object' && !Array.isArray(savedMap)) {
         setPlanReviewsByYear(savedMap);
+      }
+    });
+    fetchMasterData<Record<string, PlanBaselineSnapshot[]>>('annual_plan_baselines', {}).then((saved) => {
+      if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+        setBaselinesByYear(saved);
+      }
+    });
+    fetchMasterData<Record<string, PlanFileVersion[]>>('annual_plan_file_versions', {}).then((saved) => {
+      if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+        setPlanVersionsByYear(saved);
+      }
+    });
+    fetchMasterData<Record<string, PlanCustomSection[]>>('annual_plan_custom_sections', {}).then((saved) => {
+      if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+        setPlanSectionsByYear(saved);
       }
     });
     fetchSizing().then((configs) => {
@@ -183,6 +292,7 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
       if (
         saved === 'Draft' ||
         saved === 'Submitted for approval' ||
+        saved === 'Pending 2nd approval' ||
         saved === 'Changes requested' ||
         saved === 'Approved'
       ) {
@@ -194,6 +304,19 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
     }
     setPlanLifecycleStatus('Draft');
   }, [selectedYear, planReviewsByYear]);
+
+  const updateSecondApprover = (approverName: string) => {
+    setPlanReviewsByYear((prev) => {
+      const existing = prev[selectedYear] || { status: planLifecycleStatus, history: [] };
+      const updatedRecord: PlanReviewRecord = {
+        ...existing,
+        secondApprover: approverName || undefined,
+      };
+      const nextMap = { ...prev, [selectedYear]: updatedRecord };
+      saveMasterData('annual_plan_reviews', nextMap);
+      return nextMap;
+    });
+  };
 
   const savePlanLifecycleStatus = (status: PlanLifecycleStatus, explicitNote?: string) => {
     const actor = getCurrentAccountEmail();
@@ -215,13 +338,21 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
         submittedBy: status === 'Submitted for approval' ? actor : existing.submittedBy,
         submittedAt: status === 'Submitted for approval' ? nowIso : existing.submittedAt,
         reviewedBy:
-          status === 'Approved' || status === 'Changes requested'
+          status === 'Approved' || status === 'Pending 2nd approval' || status === 'Changes requested'
             ? actor
             : existing.reviewedBy,
         reviewedAt:
-          status === 'Approved' || status === 'Changes requested'
+          status === 'Approved' || status === 'Pending 2nd approval' || status === 'Changes requested'
             ? nowIso
             : existing.reviewedAt,
+        secondApprovedBy:
+          status === 'Approved' && existing.status === 'Pending 2nd approval'
+            ? actor
+            : existing.secondApprovedBy,
+        secondApprovedAt:
+          status === 'Approved' && existing.status === 'Pending 2nd approval'
+            ? nowIso
+            : existing.secondApprovedAt,
         comments: note ?? existing.comments,
         history: [nextEntry, ...(existing.history || [])].slice(0, 12),
       };
@@ -500,7 +631,18 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
     setShowAutoAssignModal(true);
   };
 
-  const filteredEngagements = engagements.filter((eng) => {
+  const yearPlanBaselines = baselinesByYear[selectedYear] || [];
+  const yearPlanVersions = planVersionsByYear[selectedYear] || [];
+  const yearPlanSections =
+    planSectionsByYear[selectedYear] && planSectionsByYear[selectedYear].length > 0
+      ? planSectionsByYear[selectedYear]
+      : DEFAULT_PLAN_SECTIONS;
+
+  const yearEngagementsForPlan = engagements.filter(
+    (eng) => !eng.year || String(eng.year) === selectedYear
+  );
+
+  const filteredEngagements = yearEngagementsForPlan.filter((eng) => {
     const matchesSearch =
       searchQuery.trim() === '' ||
       eng.ref.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -513,7 +655,19 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
       statusFilter === 'All' ||
       eng.status.toLowerCase() === statusFilter.toLowerCase();
 
-    return matchesSearch && matchesStatus;
+    const matchesType =
+      auditTypeFilter === 'All' ||
+      eng.category.trim().toLowerCase() === auditTypeFilter.trim().toLowerCase();
+
+    const selectedDivObj = auditDivisionRiskScales.find((s) => s.id === divisionFilter);
+    const matchesDivision =
+      divisionFilter === 'All' ||
+      eng.auditDivisionId === divisionFilter ||
+      (selectedDivObj
+        ? eng.department.trim().toLowerCase() === selectedDivObj.name.trim().toLowerCase()
+        : false);
+
+    return matchesSearch && matchesStatus && matchesType && matchesDivision;
   });
 
   const getRiskBadgeColor = (level: AuditRiskLevel) => {
@@ -567,25 +721,25 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
     }
   };
 
-  const totalBudgetedHours = engagements.reduce(
+  const totalBudgetedHours = yearEngagementsForPlan.reduce(
     (sum, e) => sum + (e.budgetedHours || 0),
     0
   );
-  const highRiskCount = engagements.filter((e) => e.riskLevel === 'High').length;
-  const assignedLeadCount = engagements.filter(
+  const highRiskCount = yearEngagementsForPlan.filter((e) => e.riskLevel === 'High').length;
+  const assignedLeadCount = yearEngagementsForPlan.filter(
     (e) => Boolean(e.lead && e.lead.trim() && e.lead.trim().toLowerCase() !== 'unassigned')
   ).length;
-  const unassignedLeadCount = Math.max(0, engagements.length - assignedLeadCount);
-  const inExecutionCount = engagements.filter((e) =>
+  const unassignedLeadCount = Math.max(0, yearEngagementsForPlan.length - assignedLeadCount);
+  const inExecutionCount = yearEngagementsForPlan.filter((e) =>
     ['Scheduled', 'In progress', 'Reporting', 'Closed'].includes(e.status)
   ).length;
 
   const activeWorkflowStep: 1 | 2 | 3 | 4 =
     planLifecycleStatus === 'Approved'
       ? 4
-      : planLifecycleStatus === 'Submitted for approval'
+      : planLifecycleStatus === 'Submitted for approval' || planLifecycleStatus === 'Pending 2nd approval'
       ? 3
-      : engagements.length === 0
+      : yearEngagementsForPlan.length === 0
       ? 1
       : unassignedLeadCount > 0
       ? 2
@@ -594,18 +748,23 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
   const planStatusTextClass =
     planLifecycleStatus === 'Approved'
       ? 'text-emerald-700 dark:text-emerald-300'
-      : planLifecycleStatus === 'Submitted for approval'
+      : planLifecycleStatus === 'Submitted for approval' || planLifecycleStatus === 'Pending 2nd approval'
       ? 'text-amber-700 dark:text-amber-300'
       : planLifecycleStatus === 'Changes requested'
       ? 'text-orange-700 dark:text-orange-300'
       : 'text-slate-700 dark:text-purple-100';
 
-  const availableAuditStatuses = [...new Set([...auditStatuses, ...engagements.map((engagement) => engagement.status)])];
+  const availableAuditStatuses = [
+    ...new Set([...auditStatuses, ...yearEngagementsForPlan.map((engagement) => engagement.status)]),
+  ];
   const statusFilterTabs = [
-    { id: "All", label: `All ${engagements.length > 0 ? `(${engagements.length})` : ""}`.trim() },
+    {
+      id: 'All',
+      label: `All ${yearEngagementsForPlan.length > 0 ? `(${yearEngagementsForPlan.length})` : ''}`.trim(),
+    },
     ...availableAuditStatuses.map((status) => ({
       id: status,
-      label: `${status} ${engagements.filter((engagement) => engagement.status === status).length}`,
+      label: `${status} ${yearEngagementsForPlan.filter((engagement) => engagement.status === status).length}`,
     })),
   ];
 
@@ -774,20 +933,82 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
     setBannerMessage(`Added ${created.ref} (${created.title}) to Annual Plan ${selectedYear}.`);
   };
 
+  const handleLockPlanBaseline = () => {
+    const label = `Baseline v${yearPlanBaselines.length + 1}.0`;
+    const snapshot: PlanBaselineSnapshot = {
+      id: `base-${Date.now()}`,
+      label,
+      createdAt: new Date().toISOString(),
+      createdBy: getCurrentAccountEmail(),
+      totalHours: totalBudgetedHours,
+      rows: yearEngagementsForPlan.map((e) => ({
+        id: e.id,
+        ref: e.ref,
+        title: e.title,
+        lead: e.lead || 'Unassigned',
+        startDate: e.startDate,
+        endDate: e.endDate,
+        budgetedHours: e.budgetedHours || 0,
+        status: e.status,
+      })),
+    };
+    const nextList = [snapshot, ...yearPlanBaselines];
+    const nextMap = { ...baselinesByYear, [selectedYear]: nextList };
+    setBaselinesByYear(nextMap);
+    saveMasterData('annual_plan_baselines', nextMap);
+    setSelectedBaselineId(snapshot.id);
+    setBannerMessage(`Locked ${label} for Annual Plan ${selectedYear} (${snapshot.rows.length} engagements, ${snapshot.totalHours} hrs).`);
+  };
+
+  const handleDownloadPlanDoc = () => {
+    const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const sectionsHtml = yearPlanSections
+      .map((sec) => `<h2>${esc(sec.title)}</h2><p>${esc(sec.body)}</p>`)
+      .join('');
+    const rowsHtml = yearEngagementsForPlan
+      .map(
+        (e) =>
+          `<tr><td>${esc(e.ref)}</td><td>${esc(e.title)}</td><td>${esc(e.category)}</td><td>${esc(e.department)}</td><td>${esc(e.lead)}</td><td>${esc(e.startDate)} – ${esc(e.endDate)}</td><td>${e.budgetedHours}</td><td>${esc(e.status)}</td></tr>`
+      )
+      .join('');
+    const html = `<html><head><meta charset="utf-8"><title>Annual Audit Plan ${selectedYear}</title><style>body{font-family:Arial,sans-serif;font-size:11pt;color:#1e293b}h1,h2{color:#492785}table{border-collapse:collapse;width:100%;margin-top:10px}th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left}th{background:#f3effb}</style></head><body><h1>Annual Audit Plan ${selectedYear} — Charter Memo</h1><p>Status: ${esc(planLifecycleStatus)} | Total Engagements: ${yearEngagementsForPlan.length} | Total Budgeted Hours: ${totalBudgetedHours}</p>${sectionsHtml}<h2>Scheduled Engagements</h2><table><thead><tr><th>Ref</th><th>Title</th><th>Type</th><th>Division</th><th>Lead</th><th>Window</th><th>Hours</th><th>Status</th></tr></thead><tbody>${rowsHtml}</tbody></table></body></html>`;
+    const blob = new Blob([html], { type: 'application/msword' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Annual-Audit-Plan-${selectedYear}.doc`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const isPlanLocked =
-    planLifecycleStatus === 'Approved' || planLifecycleStatus === 'Submitted for approval';
+    planLifecycleStatus === 'Approved' ||
+    planLifecycleStatus === 'Submitted for approval' ||
+    planLifecycleStatus === 'Pending 2nd approval';
   const canEditRows = canEditPlan && !isPlanLocked;
 
   const workflowSteps = [
-    { id: 1 as const, label: '1. Scope plan', detail: `${engagements.length} scheduled` },
+    { id: 1 as const, label: '1. Scope plan', detail: `${yearEngagementsForPlan.length} scheduled` },
     {
       id: 2 as const,
       label: '2. Assign leads',
-      detail: engagements.length === 0 ? 'Pending' : `${assignedLeadCount}/${engagements.length} assigned`,
+      detail:
+        yearEngagementsForPlan.length === 0
+          ? 'Pending'
+          : `${assignedLeadCount}/${yearEngagementsForPlan.length} assigned`,
     },
     { id: 3 as const, label: '3. AuditCom approval', detail: planLifecycleStatus },
     { id: 4 as const, label: '4. Execute fieldwork', detail: `${inExecutionCount} active / closed` },
   ];
+
+  const annualHoursPerAuditor = 1760;
+  const elapsedMonths = new Date().getMonth() + 1;
+  const ytdCapacityPerAuditor = Math.round((annualHoursPerAuditor * elapsedMonths) / 12);
+  const firstBaseline = yearPlanBaselines[yearPlanBaselines.length - 1];
+  const boyPlannedHoursTotal = firstBaseline ? firstBaseline.totalHours : totalBudgetedHours;
+  const ytdActivePlannedHoursTotal = yearEngagementsForPlan
+    .filter((e) => e.status !== 'Cancelled' && e.status !== 'Deferred')
+    .reduce((sum, e) => sum + (e.budgetedHours || 0), 0);
 
   return (
     <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
@@ -798,9 +1019,10 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
             Annual audit plan {selectedYear}
           </h2>
           <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5 tabular-nums">
-            {engagements.length} {engagements.length === 1 ? 'engagement' : 'engagements'} ·{' '}
+            {yearEngagementsForPlan.length} {yearEngagementsForPlan.length === 1 ? 'engagement' : 'engagements'} ·{' '}
             {totalBudgetedHours.toLocaleString()} budgeted hours · {highRiskCount} high-risk · Status:{' '}
             <strong className={planStatusTextClass}>{planLifecycleStatus}</strong>
+            {yearPlanBaselines.length > 0 && ` · ${yearPlanBaselines.length} baseline(s)`}
           </p>
         </div>
 
@@ -817,14 +1039,172 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
           )}
           <button
             type="button"
+            onClick={() => setShowCapacityPanel((prev) => !prev)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 hover:bg-purple-50/70 dark:hover:bg-white/10 text-slate-800 dark:text-purple-100 text-xs font-semibold rounded-md border border-slate-300/90 dark:border-purple-300/25 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Users className="w-3.5 h-3.5 text-[#492785] dark:text-purple-300" />
+            <span>{showCapacityPanel ? 'Hide capacity' : 'Capacity (BOY/YTD)'}</span>
+          </button>
+          {canEditPlan && (
+            <button
+              type="button"
+              onClick={handleLockPlanBaseline}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 hover:bg-purple-50/70 dark:hover:bg-white/10 text-slate-800 dark:text-purple-100 text-xs font-semibold rounded-md border border-slate-300/90 dark:border-purple-300/25 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5 text-[#492785] dark:text-purple-300" />
+              <span>Save baseline</span>
+            </button>
+          )}
+          {yearPlanBaselines.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!selectedBaselineId && yearPlanBaselines[0]) {
+                  setSelectedBaselineId(yearPlanBaselines[0].id);
+                }
+                setShowCompareBaselinesModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 hover:bg-purple-50/70 dark:hover:bg-white/10 text-slate-800 dark:text-purple-100 text-xs font-semibold rounded-md border border-slate-300/90 dark:border-purple-300/25 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <GitCompare className="w-3.5 h-3.5 text-[#492785] dark:text-purple-300" />
+              <span>Compare baselines</span>
+            </button>
+          )}
+          <button
+            type="button"
             onClick={() => setShowPlanDocModal(true)}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white/75 dark:bg-[#1B1330]/75 hover:bg-purple-50/70 dark:hover:bg-white/10 text-slate-800 dark:text-purple-100 text-xs font-semibold rounded-md border border-slate-300/90 dark:border-purple-300/25 transition-colors cursor-pointer whitespace-nowrap"
           >
             <FileText className="w-3.5 h-3.5 text-[#492785] dark:text-purple-300" />
-            <span>Plan document</span>
+            <span>Plan document &amp; versions</span>
           </button>
         </div>
       </div>
+
+      {/* Explicit Approval Requirement & Connected Workflow Strip */}
+      <div
+        className={`mt-4 px-4 py-3 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-3 ${
+          planLifecycleStatus === 'Approved'
+            ? 'bg-emerald-50/75 dark:bg-emerald-500/10 border-emerald-200/80 dark:border-emerald-400/25 text-emerald-950 dark:text-emerald-100'
+            : planLifecycleStatus === 'Submitted for approval' || planLifecycleStatus === 'Pending 2nd approval'
+            ? 'bg-amber-50/80 dark:bg-amber-500/10 border-amber-200/85 dark:border-amber-400/25 text-amber-950 dark:text-amber-100'
+            : 'bg-purple-50/75 dark:bg-purple-500/10 border-purple-200/80 dark:border-purple-300/20 text-slate-800 dark:text-purple-100'
+        }`}
+      >
+        <div className="flex items-start gap-2.5">
+          <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-[#492785] dark:text-purple-300" />
+          <div>
+            <div className="font-semibold">
+              {planLifecycleStatus === 'Approved'
+                ? `Approval complete: Annual Plan ${selectedYear} is formally Approved`
+                : planLifecycleStatus === 'Submitted for approval' || planLifecycleStatus === 'Pending 2nd approval'
+                ? `Approval in progress: Annual Plan ${selectedYear} is locked pending ${planLifecycleStatus}`
+                : planLifecycleStatus === 'Changes requested'
+                ? `Revisions required: Update Annual Plan ${selectedYear} and re-submit for approval`
+                : `Approval required: Annual Plan ${selectedYear} must be submitted and formally approved`}
+            </div>
+            <div className="text-[11px] opacity-85 mt-0.5">
+              Yes — each audit year (including Annual Plan {selectedYear}) follows formal approval before locking scope (Draft → Submitted for approval → Optional 2nd approval → Approved).
+            </div>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
+          <button
+            type="button"
+            onClick={() => onOpenUniverseEntity?.('')}
+            className="px-2 py-1 rounded bg-white/80 dark:bg-white/10 border border-slate-300/80 dark:border-purple-300/20 text-[#492785] dark:text-purple-200 hover:bg-purple-100/70 dark:hover:bg-white/15 cursor-pointer"
+          >
+            1. Audit Universe ({universe.length})
+          </button>
+          <span className="text-slate-400">→</span>
+          <span className="px-2 py-1 rounded bg-[#492785] text-white font-semibold">
+            2. Annual Plan {selectedYear} ({yearEngagementsForPlan.length})
+          </span>
+          <span className="text-slate-400">→</span>
+          <span className="px-2 py-1 rounded bg-white/70 dark:bg-white/10 border border-slate-300/70 dark:border-purple-300/20">
+            3. Fieldwork ({inExecutionCount})
+          </span>
+        </div>
+      </div>
+
+      {/* AP-07 Resource Capacity vs Planned Hours (BOY & YTD) */}
+      {showCapacityPanel && (
+        <div className="mt-4 p-4 rounded-lg border border-slate-200/85 dark:border-purple-300/15 bg-white/60 dark:bg-white/[0.03] space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-bold text-slate-900 dark:text-purple-50">
+                Resource Capacity vs. Planned Hours (BOY &amp; YTD)
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-purple-300/75">
+                Pool of {activeAuditors.length} active auditors · Standard capacity: {annualHoursPerAuditor.toLocaleString()} hrs/year BOY ({ytdCapacityPerAuditor.toLocaleString()} hrs YTD through month {elapsedMonths}).
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 tabular-nums text-[11px]">
+              <span>
+                Pool BOY Cap: <strong>{(activeAuditors.length * annualHoursPerAuditor).toLocaleString()} hrs</strong>
+              </span>
+              <span>
+                BOY Planned: <strong>{boyPlannedHoursTotal.toLocaleString()} hrs</strong>
+              </span>
+              <span>
+                Pool YTD Cap: <strong>{(activeAuditors.length * ytdCapacityPerAuditor).toLocaleString()} hrs</strong>
+              </span>
+              <span>
+                YTD Active Plan: <strong>{ytdActivePlannedHoursTotal.toLocaleString()} hrs</strong>
+              </span>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse tabular-nums">
+              <thead>
+                <tr className="border-b border-slate-200/80 dark:border-purple-300/15 text-[10.5px] font-semibold uppercase text-slate-500 dark:text-purple-300/75">
+                  <th className="py-2 pr-4">Auditor</th>
+                  <th className="py-2 px-3 text-right">BOY Capacity</th>
+                  <th className="py-2 px-3 text-right">BOY Planned</th>
+                  <th className="py-2 px-3 text-right">YTD Capacity</th>
+                  <th className="py-2 px-3 text-right">YTD Planned</th>
+                  <th className="py-2 pl-3 text-right">YTD Utilization</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200/60 dark:divide-purple-300/10">
+                {activeAuditors.map((aud) => {
+                  const boyHours = firstBaseline
+                    ? firstBaseline.rows
+                        .filter((r) => r.lead.trim().toLowerCase() === aud.name.trim().toLowerCase())
+                        .reduce((s, r) => s + r.budgetedHours, 0)
+                    : yearEngagementsForPlan
+                        .filter((e) => e.lead.trim().toLowerCase() === aud.name.trim().toLowerCase())
+                        .reduce((s, e) => s + (e.budgetedHours || 0), 0);
+                  const ytdHours = yearEngagementsForPlan
+                    .filter(
+                      (e) =>
+                        e.status !== 'Cancelled' &&
+                        e.status !== 'Deferred' &&
+                        e.lead.trim().toLowerCase() === aud.name.trim().toLowerCase()
+                    )
+                    .reduce((s, e) => s + (e.budgetedHours || 0), 0);
+                  const utilPct = Math.round((ytdHours / Math.max(1, ytdCapacityPerAuditor)) * 100);
+                  return (
+                    <tr key={aud.name}>
+                      <td className="py-2 pr-4 font-semibold text-slate-900 dark:text-purple-50">
+                        {aud.name} <span className="font-normal text-slate-500 dark:text-purple-300/75">· {aud.role}</span>
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono-tabular">{annualHoursPerAuditor.toLocaleString()}</td>
+                      <td className="py-2 px-3 text-right font-mono-tabular">{boyHours.toLocaleString()}</td>
+                      <td className="py-2 px-3 text-right font-mono-tabular">{ytdCapacityPerAuditor.toLocaleString()}</td>
+                      <td className="py-2 px-3 text-right font-mono-tabular font-semibold">{ytdHours.toLocaleString()}</td>
+                      <td className={`py-2 pl-3 text-right font-mono-tabular font-bold ${utilPct > 100 ? 'text-[#B93829]' : utilPct >= 80 ? 'text-[#D97724]' : 'text-emerald-700 dark:text-emerald-300'}`}>
+                        {utilPct}%
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Clear Linear Progress Stepper + Contextual Next-Action Bar */}
       <div className="mt-5 rounded-lg border border-slate-200/85 dark:border-purple-300/15 bg-white/55 dark:bg-white/[0.03] divide-y divide-slate-200/80 dark:divide-purple-300/15">
@@ -833,9 +1213,9 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
             const isCurrent = activeWorkflowStep === step.id;
             const isDone =
               step.id === 1
-                ? engagements.length > 0 && activeWorkflowStep > 1
+                ? yearEngagementsForPlan.length > 0 && activeWorkflowStep > 1
                 : step.id === 2
-                ? engagements.length > 0 && unassignedLeadCount === 0 && activeWorkflowStep > 2
+                ? yearEngagementsForPlan.length > 0 && unassignedLeadCount === 0 && activeWorkflowStep > 2
                 : step.id === 3
                 ? planLifecycleStatus === 'Approved'
                 : false;
@@ -868,10 +1248,12 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
             {planLifecycleStatus === 'Approved'
               ? 'This annual plan is approved. Click Open on any engagement row below to work in Fieldwork, or request a plan change if scope updates are needed.'
               : planLifecycleStatus === 'Submitted for approval'
-              ? 'Submitted to the Audit Committee for approval. Plan editing is locked until approved or returned.'
+              ? 'Submitted for 1st-level approval. Plan editing is locked until approved or returned.'
+              : planLifecycleStatus === 'Pending 2nd approval'
+              ? `1st approval completed. Pending 2nd-level sign-off${activePlanReview?.secondApprover ? ` (${activePlanReview.secondApprover})` : ''}.`
               : planLifecycleStatus === 'Changes requested'
               ? 'Updates were requested during review. Adjust your audits or leads below, then re-submit for approval.'
-              : engagements.length === 0
+              : yearEngagementsForPlan.length === 0
               ? 'Start by adding audits from the Audit Universe or scheduling a new engagement.'
               : unassignedLeadCount > 0
               ? `${unassignedLeadCount} ${unassignedLeadCount === 1 ? 'audit still needs' : 'audits still need'} an Engagement Lead. Assign leads before submitting for approval.`
@@ -896,7 +1278,7 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
                 >
                   Draft from universe
                 </button>
-                {engagements.length > 0 && (
+                {yearEngagementsForPlan.length > 0 && (
                   <button
                     type="button"
                     onClick={() => runAutoAssign(false)}
@@ -937,13 +1319,50 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    savePlanLifecycleStatus('Approved', 'Approved by the Audit Committee.');
+                    const hasSecond = Boolean(activePlanReview?.secondApprover);
+                    const nextSt: PlanLifecycleStatus = hasSecond ? 'Pending 2nd approval' : 'Approved';
+                    savePlanLifecycleStatus(
+                      nextSt,
+                      hasSecond
+                        ? `1st approval completed; routed to ${activePlanReview?.secondApprover} for 2nd approval.`
+                        : 'Approved by the Audit Committee.'
+                    );
                     setShowPlanReviewPanel(true);
-                    setBannerMessage('Annual Audit Plan approved by the Audit Committee. Review record remains visible below.');
+                    setBannerMessage(
+                      hasSecond
+                        ? `Annual Audit Plan ${selectedYear} cleared 1st approval and moved to Pending 2nd approval.`
+                        : 'Annual Audit Plan approved by the Audit Committee. Review record remains visible below.'
+                    );
                   }}
                   className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap"
                 >
-                  Committee approve
+                  {activePlanReview?.secondApprover ? '1st Approve → 2nd Approver' : 'Committee approve'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPlanChangeReason('');
+                    setShowPlanChangeModal(true);
+                  }}
+                  className="px-3 py-1.5 bg-white/90 dark:bg-[#1B1330]/90 border border-amber-300 text-amber-800 dark:text-amber-200 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap"
+                >
+                  Return for changes
+                </button>
+              </>
+            )}
+
+            {planLifecycleStatus === 'Pending 2nd approval' && canApprovePlan && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    savePlanLifecycleStatus('Approved', '2nd approval completed; Annual Audit Plan finalized.');
+                    setShowPlanReviewPanel(true);
+                    setBannerMessage(`Annual Audit Plan ${selectedYear} received 2nd-level approval and is now Approved.`);
+                  }}
+                  className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap"
+                >
+                  Complete 2nd approval → Approve
                 </button>
                 <button
                   type="button"
@@ -1000,7 +1419,7 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
                 </span>
               </div>
               <p className="text-[11px] text-slate-600 dark:text-purple-200/80 tabular-nums">
-                {engagements.length} engagements · {totalBudgetedHours.toLocaleString()} budgeted hrs
+                {yearEngagementsForPlan.length} engagements · {totalBudgetedHours.toLocaleString()} budgeted hrs
                 {activePlanReview?.submittedBy ? ` · Submitted by ${activePlanReview.submittedBy}` : ''}
                 {activePlanReview?.reviewedBy ? ` · Reviewed by ${activePlanReview.reviewedBy} (${formatAuditDate(activePlanReview.reviewedAt)})` : ''}
               </p>
@@ -1037,6 +1456,38 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
 
           {showPlanReviewPanel && (
             <div className="pt-3 border-t border-purple-200/70 dark:border-purple-300/15 space-y-3">
+              {/* Configurable 2nd Approval Selector (AP-06) */}
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="font-semibold text-slate-700 dark:text-purple-200 whitespace-nowrap">
+                  2nd Approver (Optional):
+                </label>
+                <select
+                  aria-label="Configure optional 2nd approver"
+                  value={activePlanReview?.secondApprover || ''}
+                  onChange={(e) => updateSecondApprover(e.target.value)}
+                  className="px-2.5 py-1.5 bg-white/90 dark:bg-[#24193E]/90 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-900 dark:text-purple-50"
+                >
+                  <option value="">Single approval only (1st approver finalizes)</option>
+                  {activeAuditors.map((a) => (
+                    <option key={a.name} value={a.name}>
+                      {a.name} ({a.role})
+                    </option>
+                  ))}
+                  {userProfiles
+                    .filter((u) => !activeAuditors.some((a) => a.name.toLowerCase() === u.name.toLowerCase()))
+                    .map((u) => (
+                      <option key={u.id} value={u.name}>
+                        {u.name} ({u.roleTitle})
+                      </option>
+                    ))}
+                </select>
+                {activePlanReview?.secondApprovedBy && (
+                  <span className="text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold">
+                    2nd signed by {activePlanReview.secondApprovedBy} ({formatAuditDate(activePlanReview.secondApprovedAt)})
+                  </span>
+                )}
+              </div>
+
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   type="text"
@@ -1049,13 +1500,33 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      savePlanLifecycleStatus('Approved', planReviewComment.trim() || 'Reviewed and approved.');
+                      const shouldRouteSecond =
+                        planLifecycleStatus !== 'Pending 2nd approval' &&
+                        Boolean(activePlanReview?.secondApprover);
+                      const nextSt: PlanLifecycleStatus = shouldRouteSecond
+                        ? 'Pending 2nd approval'
+                        : 'Approved';
+                      savePlanLifecycleStatus(
+                        nextSt,
+                        planReviewComment.trim() ||
+                          (shouldRouteSecond
+                            ? `1st approval recorded; pending 2nd approval from ${activePlanReview?.secondApprover}.`
+                            : 'Reviewed and approved.')
+                      );
                       setPlanReviewComment('');
-                      setBannerMessage(`Annual Audit Plan ${selectedYear} approved and retained in review log.`);
+                      setBannerMessage(
+                        shouldRouteSecond
+                          ? `Annual Audit Plan ${selectedYear} routed to ${activePlanReview?.secondApprover} for 2nd approval.`
+                          : `Annual Audit Plan ${selectedYear} approved and retained in review log.`
+                      );
                     }}
                     className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-md cursor-pointer"
                   >
-                    Approve annual plan
+                    {planLifecycleStatus === 'Pending 2nd approval'
+                      ? 'Approve 2nd level → Finalize'
+                      : activePlanReview?.secondApprover
+                      ? 'Approve 1st level → 2nd Approver'
+                      : 'Approve annual plan'}
                   </button>
                 )}
                 <button
@@ -1110,9 +1581,9 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
         </div>
       )}
 
-      {/* Search & Status Filter Bar */}
+      {/* Search, Year, Type, Division & Status Filter Bar (AP-01) */}
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 flex-1 min-w-[280px]">
+        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[300px]">
           <select
             aria-label="Select plan year"
             value={selectedYear}
@@ -1124,12 +1595,36 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
             <option value="2025">2025</option>
           </select>
 
+          <select
+            aria-label="Filter plan by audit type"
+            value={auditTypeFilter}
+            onChange={(e) => setAuditTypeFilter(e.target.value)}
+            className="px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs font-medium text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+          >
+            <option value="All">All audit types</option>
+            {Array.from(new Set([...auditTypes, ...yearEngagementsForPlan.map((e) => e.category).filter(Boolean)])).map((t) => (
+              <option key={t} value={t}>{t}</option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter plan by audit division"
+            value={divisionFilter}
+            onChange={(e) => setDivisionFilter(e.target.value)}
+            className="px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs font-medium text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+          >
+            <option value="All">All audit divisions</option>
+            {auditDivisionRiskScales.map((s) => (
+              <option key={s.id} value={s.id}>{s.name}</option>
+            ))}
+          </select>
+
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search ref, audit, entity, lead"
-            className="w-full max-w-lg px-3.5 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 placeholder:text-slate-400 focus:outline-none focus:border-[#492785]"
+            className="flex-1 min-w-[180px] max-w-md px-3.5 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 placeholder:text-slate-400 focus:outline-none focus:border-[#492785]"
           />
         </div>
 
@@ -1176,6 +1671,9 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
                 auditDivisionRiskScales.find((s) => s.id === eng.auditDivisionId)?.name ||
                 eng.department ||
                 'Unassigned';
+              const linkedUniverse = universe.find(
+                (u) => u.name.trim().toLowerCase() === eng.entityName.trim().toLowerCase()
+              );
               return (
                 <tr
                   key={eng.id || eng.ref}
@@ -1194,7 +1692,7 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
 
                   <td className="py-3.5 px-4 align-top">
                     <div className="text-slate-800 dark:text-purple-100 font-medium">{eng.entityName}</div>
-                    <div className="flex items-center gap-2 mt-1">
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1">
                       <span
                         className={`inline-block px-1.5 py-0.5 rounded text-[11px] font-mono-tabular font-bold ${getRiskBadgeColor(
                           eng.riskLevel
@@ -1203,6 +1701,21 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
                         {eng.likelihood}×{eng.impact}={eng.riskScore}
                       </span>
                       <span className="text-xs text-slate-600 dark:text-purple-200/80">{eng.riskLevel}</span>
+                      {linkedUniverse && (
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onOpenUniverseEntity?.(eng.entityName);
+                          }}
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10.5px] font-medium bg-purple-50/90 dark:bg-purple-500/15 text-[#492785] dark:text-purple-200 border border-purple-200/80 dark:border-purple-300/20 hover:bg-purple-100 dark:hover:bg-purple-500/25 cursor-pointer"
+                          title="View linked Audit Universe entity"
+                        >
+                          <span className="font-mono-tabular">{linkedUniverse.code}</span>
+                          <span>· {linkedUniverse.cycleMonths}m</span>
+                          <ArrowUpRight className="w-2.5 h-2.5" />
+                        </button>
+                      )}
                     </div>
                   </td>
 
@@ -1334,7 +1847,7 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                       </svg>
                     </div>
-                    {engagements.length === 0 ? (
+                    {yearEngagementsForPlan.length === 0 ? (
                       <>
                         <p className="text-sm font-semibold text-slate-800 dark:text-purple-100">No audit engagements visible</p>
                         <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-1 mb-4">
@@ -1824,20 +2337,33 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
         </ModalPortal>
       )}
 
-      {/* Modal: Plan Document */}
+      {/* Modal: Plan Document, Customizable Charter Sections & File Versions (AP-04, AP-05) */}
       {showPlanDocModal && (
         <ModalPortal>
         <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 z-[70]">
-          <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-lg w-full p-5">
-            <h3 className="text-base font-bold text-slate-900 dark:text-purple-50">
-              Annual Audit Plan {selectedYear} — Board Audit Committee Charter Memo
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-1">
-              {planLifecycleStatus === 'Approved'
-                ? `Approved by the Audit Committee (Ref: BAC-RES-${selectedYear}-01).`
-                : `Current lifecycle status: ${planLifecycleStatus}. Committee approval is required before execution.`}
-            </p>
-            <div className="mt-4 p-3.5 bg-white/55 dark:bg-white/[0.04] rounded-md border border-slate-200/85 dark:border-purple-300/15 text-xs space-y-2 text-slate-700 dark:text-purple-200">
+          <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-3xl w-full p-5 max-h-[90vh] overflow-y-auto space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-purple-50">
+                  Annual Audit Plan {selectedYear} — Charter Memo &amp; File Versions
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-1">
+                  {planLifecycleStatus === 'Approved'
+                    ? `Approved by the Audit Committee (Ref: BAC-RES-${selectedYear}-01).`
+                    : `Current lifecycle status: ${planLifecycleStatus}.`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleDownloadPlanDoc}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download Word (.doc)</span>
+              </button>
+            </div>
+
+            <div className="p-3.5 bg-white/55 dark:bg-white/[0.04] rounded-md border border-slate-200/85 dark:border-purple-300/15 text-xs space-y-2 text-slate-700 dark:text-purple-200">
               <div className="flex justify-between">
                 <span>Total Auditable Universe Entities:</span>
                 <strong className="font-mono-tabular">{universe.length} entities</strong>
@@ -1845,7 +2371,7 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
               <div className="flex justify-between">
                 <span>Scheduled Annual Plan Engagements:</span>
                 <strong className="font-mono-tabular">
-                  {engagements.length} engagements ({totalBudgetedHours.toLocaleString()} hours)
+                  {yearEngagementsForPlan.length} engagements ({totalBudgetedHours.toLocaleString()} hours)
                 </strong>
               </div>
               <div className="flex justify-between">
@@ -1863,7 +2389,229 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
                 </strong>
               </div>
             </div>
-            <div className="mt-4 flex justify-end">
+
+            {/* AP-05: Customizable Charter Memo Sections */}
+            <div className="p-3.5 rounded-md border border-slate-200/85 dark:border-purple-300/15 bg-white/70 dark:bg-white/[0.03] space-y-2.5 text-xs">
+              <div className="font-bold text-slate-900 dark:text-purple-50">
+                Customizable Plan Charter Sections ({yearPlanSections.length})
+              </div>
+              <div className="space-y-2">
+                {yearPlanSections.map((sec, idx) => (
+                  <div key={sec.id} className="p-2.5 rounded border border-slate-200/80 dark:border-purple-300/15 bg-white/90 dark:bg-[#24193E]/70 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <input
+                        type="text"
+                        value={sec.title}
+                        onChange={(e) => {
+                          const next = yearPlanSections.map((s) =>
+                            s.id === sec.id ? { ...s, title: e.target.value } : s
+                          );
+                          const nextMap = { ...planSectionsByYear, [selectedYear]: next };
+                          setPlanSectionsByYear(nextMap);
+                          saveMasterData('annual_plan_custom_sections', nextMap);
+                        }}
+                        className="flex-1 px-2 py-1 rounded border border-slate-300/90 dark:border-purple-300/25 bg-white dark:bg-[#1B1330] font-semibold text-slate-900 dark:text-purple-50"
+                      />
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => {
+                            const next = [...yearPlanSections];
+                            [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                            const nextMap = { ...planSectionsByYear, [selectedYear]: next };
+                            setPlanSectionsByYear(nextMap);
+                            saveMasterData('annual_plan_custom_sections', nextMap);
+                          }}
+                          className="px-1.5 py-0.5 rounded border border-slate-300/80 dark:border-purple-300/20 disabled:opacity-40 cursor-pointer"
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === yearPlanSections.length - 1}
+                          onClick={() => {
+                            const next = [...yearPlanSections];
+                            [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
+                            const nextMap = { ...planSectionsByYear, [selectedYear]: next };
+                            setPlanSectionsByYear(nextMap);
+                            saveMasterData('annual_plan_custom_sections', nextMap);
+                          }}
+                          className="px-1.5 py-0.5 rounded border border-slate-300/80 dark:border-purple-300/20 disabled:opacity-40 cursor-pointer"
+                        >
+                          ↓
+                        </button>
+                        <button
+                          type="button"
+                          disabled={yearPlanSections.length <= 1}
+                          onClick={() => {
+                            const next = yearPlanSections.filter((s) => s.id !== sec.id);
+                            const nextMap = { ...planSectionsByYear, [selectedYear]: next };
+                            setPlanSectionsByYear(nextMap);
+                            saveMasterData('annual_plan_custom_sections', nextMap);
+                          }}
+                          className="px-1.5 py-0.5 rounded text-rose-600 hover:bg-rose-50 disabled:opacity-40 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                    <textarea
+                      rows={2}
+                      value={sec.body}
+                      onChange={(e) => {
+                        const next = yearPlanSections.map((s) =>
+                          s.id === sec.id ? { ...s, body: e.target.value } : s
+                        );
+                        const nextMap = { ...planSectionsByYear, [selectedYear]: next };
+                        setPlanSectionsByYear(nextMap);
+                        saveMasterData('annual_plan_custom_sections', nextMap);
+                      }}
+                      className="w-full px-2 py-1 rounded border border-slate-300/90 dark:border-purple-300/25 bg-white dark:bg-[#1B1330] text-slate-800 dark:text-purple-100"
+                    />
+                  </div>
+                ))}
+              </div>
+              <div className="pt-2 border-t border-slate-200/70 dark:border-purple-300/10 flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={newSectionTitle}
+                  onChange={(e) => setNewSectionTitle(e.target.value)}
+                  placeholder="New section heading (e.g. 3. Emerging IT Risks)"
+                  className="sm:w-1/3 px-2.5 py-1.5 rounded border border-slate-300/90 dark:border-purple-300/25 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
+                />
+                <input
+                  type="text"
+                  value={newSectionBody}
+                  onChange={(e) => setNewSectionBody(e.target.value)}
+                  placeholder="Section narrative content..."
+                  className="flex-1 px-2.5 py-1.5 rounded border border-slate-300/90 dark:border-purple-300/25 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!newSectionTitle.trim()) return;
+                    const created: PlanCustomSection = {
+                      id: `sec-${Date.now()}`,
+                      title: newSectionTitle.trim(),
+                      body: newSectionBody.trim() || 'Details pending.',
+                    };
+                    const nextMap = {
+                      ...planSectionsByYear,
+                      [selectedYear]: [...yearPlanSections, created],
+                    };
+                    setPlanSectionsByYear(nextMap);
+                    saveMasterData('annual_plan_custom_sections', nextMap);
+                    setNewSectionTitle('');
+                    setNewSectionBody('');
+                  }}
+                  className="px-3 py-1.5 rounded bg-[#492785] hover:bg-[#3b1f6b] text-white font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  + Add section
+                </button>
+              </div>
+            </div>
+
+            {/* AP-04: Plan File Versions & Archive/Restore */}
+            <div className="p-3.5 rounded-md border border-slate-200/85 dark:border-purple-300/15 bg-white/70 dark:bg-white/[0.03] space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold text-slate-900 dark:text-purple-50">
+                  Plan File Versions &amp; Archive ({yearPlanVersions.length})
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="px-2.5 py-1 rounded border border-slate-300/90 dark:border-purple-300/25 bg-white dark:bg-[#24193E] font-semibold text-slate-800 dark:text-purple-100 cursor-pointer">
+                    <span>{newVersionUploadName || 'Attach signed PDF/Doc'}</span>
+                    <input
+                      type="file"
+                      className="sr-only"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) setNewVersionUploadName(f.name);
+                      }}
+                    />
+                  </label>
+                  <input
+                    type="text"
+                    value={newVersionNote}
+                    onChange={(e) => setNewVersionNote(e.target.value)}
+                    placeholder="Version notes (e.g. Board signed Q1 rev)"
+                    className="w-48 px-2.5 py-1 rounded border border-slate-300/90 dark:border-purple-300/25 bg-white dark:bg-[#24193E] text-slate-900 dark:text-purple-50"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const verLabel = `v${yearPlanVersions.length + 1}.0`;
+                      const entry: PlanFileVersion = {
+                        id: `pver-${Date.now()}`,
+                        version: verLabel,
+                        title: `Annual Audit Plan ${selectedYear} (${verLabel})`,
+                        fileName: newVersionUploadName || `Annual-Audit-Plan-${selectedYear}-${verLabel}.doc`,
+                        createdAt: new Date().toISOString(),
+                        createdBy: getCurrentAccountEmail(),
+                        archived: false,
+                        notes: newVersionNote.trim() || undefined,
+                      };
+                      const nextMap = {
+                        ...planVersionsByYear,
+                        [selectedYear]: [entry, ...yearPlanVersions],
+                      };
+                      setPlanVersionsByYear(nextMap);
+                      saveMasterData('annual_plan_file_versions', nextMap);
+                      setNewVersionNote('');
+                      setNewVersionUploadName('');
+                    }}
+                    className="px-3 py-1 rounded bg-[#492785] hover:bg-[#3b1f6b] text-white font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    Save version
+                  </button>
+                </div>
+              </div>
+              <div className="divide-y divide-slate-200/60 dark:divide-purple-300/10">
+                {yearPlanVersions.map((ver) => (
+                  <div key={ver.id} className={`py-2 flex flex-wrap items-center justify-between gap-2 ${ver.archived ? 'opacity-60' : ''}`}>
+                    <div>
+                      <strong className="text-slate-900 dark:text-purple-50">{ver.version}</strong> ·{' '}
+                      <span className="font-mono-tabular text-slate-700 dark:text-purple-200">{ver.fileName}</span>
+                      {ver.archived && <span className="ml-2 text-[10px] font-semibold text-amber-700 dark:text-amber-300">(Archived)</span>}
+                      <div className="text-[11px] text-slate-500 dark:text-purple-300/75">
+                        Saved by {ver.createdBy} · {formatAuditDate(ver.createdAt)}{ver.notes ? ` · ${ver.notes}` : ''}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleDownloadPlanDoc}
+                        className="px-2 py-1 rounded border border-slate-300/90 dark:border-purple-300/25 text-[11px] font-semibold text-slate-700 dark:text-purple-200 cursor-pointer"
+                      >
+                        Download
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextList = yearPlanVersions.map((v) =>
+                            v.id === ver.id ? { ...v, archived: !v.archived } : v
+                          );
+                          const nextMap = { ...planVersionsByYear, [selectedYear]: nextList };
+                          setPlanVersionsByYear(nextMap);
+                          saveMasterData('annual_plan_file_versions', nextMap);
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300/90 dark:border-purple-300/25 text-[11px] font-semibold text-slate-700 dark:text-purple-200 cursor-pointer"
+                      >
+                        <Archive className="w-3 h-3" />
+                        <span>{ver.archived ? 'Restore' : 'Archive'}</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+                {yearPlanVersions.length === 0 && (
+                  <p className="py-2 text-slate-500 dark:text-purple-300/75">
+                    No plan document versions saved yet. Click &ldquo;Save version&rdquo; to lock a versioned snapshot.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex justify-end">
               <button
                 type="button"
                 onClick={() => setShowPlanDocModal(false)}
@@ -1876,6 +2624,142 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
         </div>
         </ModalPortal>
       )}
+
+      {/* Modal: Compare Plan Baselines (AP-03) */}
+      {showCompareBaselinesModal && (() => {
+        const baseline =
+          yearPlanBaselines.find((b) => b.id === selectedBaselineId) || yearPlanBaselines[0];
+        const baselineByRef = new Map<string, PlanBaselineRow>(
+          (baseline?.rows || []).map((r) => [r.ref, r])
+        );
+        const currentByRef = new Map<string, AuditEngagement>(
+          yearEngagementsForPlan.map((e) => [e.ref, e])
+        );
+        const added = yearEngagementsForPlan.filter((e) => !baselineByRef.has(e.ref));
+        const removed = (baseline?.rows || []).filter((r) => !currentByRef.has(r.ref));
+        const modified = yearEngagementsForPlan
+          .map((e) => {
+            const b = baselineByRef.get(e.ref);
+            if (!b) return null;
+            const changedHours = b.budgetedHours !== (e.budgetedHours || 0);
+            const changedDates = b.startDate !== e.startDate || b.endDate !== e.endDate;
+            const changedLead = b.lead !== (e.lead || 'Unassigned');
+            if (!changedHours && !changedDates && !changedLead) return null;
+            return { current: e, baseline: b };
+          })
+          .filter((x): x is { current: AuditEngagement; baseline: PlanBaselineRow } => Boolean(x));
+
+        return (
+          <ModalPortal>
+            <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 z-[70]">
+              <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-3xl w-full p-5 max-h-[88vh] overflow-y-auto space-y-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900 dark:text-purple-50">
+                      Compare Plan Baseline vs. Current {selectedYear} Plan
+                    </h3>
+                    <p className="text-slate-500 dark:text-purple-300/75 mt-0.5">
+                      Audit additions, removals, budgeted hours variance, and schedule revisions.
+                    </p>
+                  </div>
+                  <select
+                    value={baseline?.id || ''}
+                    onChange={(e) => setSelectedBaselineId(e.target.value)}
+                    className="px-3 py-1.5 rounded-md border border-slate-300/90 dark:border-purple-300/25 bg-white dark:bg-[#24193E] text-slate-900 dark:text-purple-50"
+                  >
+                    {yearPlanBaselines.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.label} ({b.rows.length} audits · {b.totalHours} hrs)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {baseline && (
+                  <>
+                    <div className="grid grid-cols-3 gap-3 tabular-nums">
+                      <div className="p-3 rounded-lg border border-slate-200/80 dark:border-purple-300/15 bg-white/70 dark:bg-white/[0.03]">
+                        <div className="text-[10.5px] uppercase text-slate-500 dark:text-purple-300/75 font-semibold">Baseline Hours</div>
+                        <div className="text-xl font-bold text-slate-900 dark:text-purple-50 mt-0.5">{baseline.totalHours.toLocaleString()} hrs</div>
+                      </div>
+                      <div className="p-3 rounded-lg border border-slate-200/80 dark:border-purple-300/15 bg-white/70 dark:bg-white/[0.03]">
+                        <div className="text-[10.5px] uppercase text-slate-500 dark:text-purple-300/75 font-semibold">Current Hours</div>
+                        <div className="text-xl font-bold text-slate-900 dark:text-purple-50 mt-0.5">{totalBudgetedHours.toLocaleString()} hrs</div>
+                      </div>
+                      <div className="p-3 rounded-lg border border-slate-200/80 dark:border-purple-300/15 bg-white/70 dark:bg-white/[0.03]">
+                        <div className="text-[10.5px] uppercase text-slate-500 dark:text-purple-300/75 font-semibold">Net Variance</div>
+                        <div className={`text-xl font-bold mt-0.5 ${totalBudgetedHours - baseline.totalHours >= 0 ? 'text-[#492785] dark:text-purple-300' : 'text-[#B93829]'}`}>
+                          {totalBudgetedHours - baseline.totalHours >= 0 ? '+' : ''}
+                          {(totalBudgetedHours - baseline.totalHours).toLocaleString()} hrs
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-3">
+                      <div className="p-3 rounded-lg border border-emerald-200/80 dark:border-emerald-400/20 bg-emerald-50/50 dark:bg-emerald-500/10">
+                        <div className="font-bold text-emerald-900 dark:text-emerald-200 mb-1">
+                          Added Since Baseline ({added.length})
+                        </div>
+                        {added.length === 0 ? (
+                          <div className="text-slate-500 dark:text-purple-300/75">None</div>
+                        ) : (
+                          <ul className="list-disc pl-4 space-y-0.5">
+                            {added.map((a) => (
+                              <li key={a.id}><strong>{a.ref}</strong> · {a.title} ({a.budgetedHours} hrs)</li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+
+                      <div className="p-3 rounded-lg border border-rose-200/80 dark:border-rose-400/20 bg-rose-50/50 dark:bg-rose-500/10">
+                        <div className="font-bold text-rose-900 dark:text-rose-200 mb-1">
+                          Removed Since Baseline ({removed.length})
+                        </div>
+                        {removed.length === 0 ? (
+                          <div className="text-slate-500 dark:text-purple-300/75">None</div>
+                        ) : (
+                          <ul className="list-disc pl-4 space-y-0.5">
+                            {removed.map((r) => (
+                              <li key={r.id}><strong>{r.ref}</strong> · {r.title} ({r.budgetedHours} hrs)</li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+
+                      <div className="p-3 rounded-lg border border-amber-200/80 dark:border-amber-400/20 bg-amber-50/50 dark:bg-amber-500/10">
+                        <div className="font-bold text-amber-900 dark:text-amber-200 mb-1">
+                          Modified Schedule / Hours / Lead ({modified.length})
+                        </div>
+                        {modified.length === 0 ? (
+                          <div className="text-slate-500 dark:text-purple-300/75">No schedule or resource changes</div>
+                        ) : (
+                          <ul className="space-y-1">
+                            {modified.map(({ current, baseline: baseRow }) => (
+                              <li key={current.id}>
+                                <strong>{current.ref}</strong> · {current.title}: {baseRow.budgetedHours}→{current.budgetedHours} hrs · {baseRow.startDate}–{baseRow.endDate} → {current.startDate}–{current.endDate} · Lead: {baseRow.lead}→{current.lead}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setShowCompareBaselinesModal(false)}
+                    className="px-4 py-1.5 bg-[#492785] hover:bg-[#3b1f6b] text-white font-semibold rounded-md cursor-pointer"
+                  >
+                    Close comparison
+                  </button>
+                </div>
+              </div>
+            </div>
+          </ModalPortal>
+        );
+      })()}
 
       {/* Modal: Draft from Audit Universe (Candidate Picker) */}
       {showDraftModal && (

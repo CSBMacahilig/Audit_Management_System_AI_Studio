@@ -473,6 +473,26 @@ export const MyAuditsPortalView: React.FC<MyAuditsPortalViewProps> = ({
                     {activeEngagement.scope}
                   </p>
                 )}
+
+                <div className="pt-2 border-t border-slate-200/70 dark:border-purple-300/10 flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="font-semibold text-slate-700 dark:text-purple-200">
+                    Authorized Auditee Contacts (set by Internal Audit):
+                  </span>
+                  {(activeEngagement.auditeeContacts ?? []).length > 0 ? (
+                    (activeEngagement.auditeeContacts ?? []).map((contact) => (
+                      <span
+                        key={contact}
+                        className="px-2 py-0.5 rounded bg-purple-100/70 dark:bg-purple-500/20 text-[#492785] dark:text-purple-200 font-medium"
+                      >
+                        {contact}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="text-slate-500 dark:text-purple-300/75">
+                      {activeEngagement.addresseeName || 'Engagement Addressee'} (default scope)
+                    </span>
+                  )}
+                </div>
               </div>
 
               {/* Document Requests (PBC) */}

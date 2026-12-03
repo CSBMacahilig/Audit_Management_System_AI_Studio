@@ -2,10 +2,20 @@ import React, { useState, useEffect } from 'react';
 import { AuditTrailSection, FormSectionDef, SectionedModalForm } from './SectionedModalForm';
 import {
   AlertCircle,
+  ArrowRight,
   Building2,
+  Calendar,
   CalendarClock,
+  Check,
   CheckCircle2,
+  ChevronLeft,
   ChevronRight,
+  Download,
+  KeyRound,
+  Paperclip,
+  Plus,
+  Trash2,
+  X,
 } from 'lucide-react';
 import {
   formatIdentifier,
@@ -25,8 +35,10 @@ import {
   AuditRiskLevel,
   AuditDivisionRiskScale,
   RiskLevel,
+  UniverseAttachment,
   UniverseEntity,
   UniverseRecord,
+  UniverseRiskCriterion,
   UserProfile,
 } from '../data/auditData';
 import {
@@ -50,14 +62,18 @@ import {
   adminResetPassword,
   adminToggleActive,
   adminUnlockUser,
+  approvePasswordChangeRequest,
   createOrSyncSystemUser,
   deriveUsername,
+  fetchPasswordChangeRequests,
   hasDbRoleConstraintNotice,
   isSystemAdminRole,
   loadSession,
+  PasswordChangeRequest,
+  rejectPasswordChangeRequest,
   resolveAuditRoleLabel,
 } from '../utils/authStore';
-import { formatDateForDisplay, toDateInputValue } from '../utils/date';
+import { formatDateForDisplay, parseFlexibleDateToIso, toDateInputValue } from '../utils/date';
 import {
   getAuditCycleMonths,
   getAuditRiskLevel,
@@ -68,6 +84,7 @@ import {
   AppRoleDefinition,
   DEFAULT_ROLE_DEFINITIONS,
   getRoleAuthorityInfo,
+  mergeMatrixWithDefaultRows,
   mergeWithDefaultRoles,
   normalizeRole,
 } from '../utils/rbac';
@@ -79,6 +96,57 @@ import {
 } from '../utils/engagementWorkflow';
 
 // 1. OVERVIEW VIEW
+interface CustomOverviewKpi {
+  id: string;
+  label: string;
+  metricKey:
+    | 'closedIssuesPct'
+    | 'overdueIssuesCount'
+    | 'dueIn30DaysCount'
+    | 'highRiskUniversePct'
+    | 'clearedWorkpapersPct'
+    | 'avgFieldworkPct'
+    | 'totalBudgetedHours'
+    | 'activeEngagements'
+    | 'findingsPerEngagement';
+  target: number;
+  unit: '%' | 'count' | 'hrs' | 'ratio';
+}
+
+const DEFAULT_CUSTOM_OVERVIEW_KPIS: CustomOverviewKpi[] = [
+  {
+    id: 'kpi-default-1',
+    label: 'Issue closure rate',
+    metricKey: 'closedIssuesPct',
+    target: 80,
+    unit: '%',
+  },
+  {
+    id: 'kpi-default-2',
+    label: 'Workpaper clearance rate',
+    metricKey: 'clearedWorkpapersPct',
+    target: 85,
+    unit: '%',
+  },
+];
+
+const OVERVIEW_KPI_METRIC_OPTIONS: {
+  key: CustomOverviewKpi['metricKey'];
+  label: string;
+  unit: CustomOverviewKpi['unit'];
+  defaultTarget: number;
+}[] = [
+  { key: 'closedIssuesPct', label: 'Issue Closure Rate (%)', unit: '%', defaultTarget: 80 },
+  { key: 'overdueIssuesCount', label: 'Overdue Issues (Lower is better)', unit: 'count', defaultTarget: 0 },
+  { key: 'dueIn30DaysCount', label: 'Issues Due in 30 Days', unit: 'count', defaultTarget: 3 },
+  { key: 'highRiskUniversePct', label: 'High-Risk Universe Coverage (%)', unit: '%', defaultTarget: 50 },
+  { key: 'clearedWorkpapersPct', label: 'Cleared Workpapers (%)', unit: '%', defaultTarget: 85 },
+  { key: 'avgFieldworkPct', label: 'Average Fieldwork Completion (%)', unit: '%', defaultTarget: 75 },
+  { key: 'totalBudgetedHours', label: 'Total Planned Audit Hours', unit: 'hrs', defaultTarget: 2000 },
+  { key: 'activeEngagements', label: 'Active Engagements in Flight', unit: 'count', defaultTarget: 4 },
+  { key: 'findingsPerEngagement', label: 'Avg Findings per Engagement', unit: 'ratio', defaultTarget: 2 },
+];
+
 export const OverviewView: React.FC<{
   engagements: AuditEngagement[];
   universe?: UniverseEntity[];
@@ -87,6 +155,27 @@ export const OverviewView: React.FC<{
   onOpenEngagement: (eng: AuditEngagement) => void;
   onSelectTab: (tab: MainTabId) => void;
 }> = ({ onOpenEngagement, onSelectTab, onSelectLifecycleStage, engagements, universe = [], issues = [] }) => {
+  const [customKpis, setCustomKpis] = useState<CustomOverviewKpi[]>(DEFAULT_CUSTOM_OVERVIEW_KPIS);
+  const [showAddKpiForm, setShowAddKpiForm] = useState(false);
+  const [newKpiLabel, setNewKpiLabel] = useState('');
+  const [newKpiMetric, setNewKpiMetric] = useState<CustomOverviewKpi['metricKey']>('closedIssuesPct');
+  const [newKpiTarget, setNewKpiTarget] = useState<number>(80);
+
+  React.useEffect(() => {
+    fetchMasterData<CustomOverviewKpi[]>('overview_custom_kpis', DEFAULT_CUSTOM_OVERVIEW_KPIS).then(
+      (stored) => {
+        if (Array.isArray(stored) && stored.length > 0) {
+          setCustomKpis(stored);
+        }
+      }
+    );
+  }, []);
+
+  const persistCustomKpis = (next: CustomOverviewKpi[]) => {
+    setCustomKpis(next);
+    void saveMasterData('overview_custom_kpis', next);
+  };
+
   const getRiskLevel = (score: number): AuditRiskLevel => {
     if (score >= 7) return 'High';
     if (score >= 4) return 'Medium';
@@ -142,9 +231,43 @@ export const OverviewView: React.FC<{
   const planProgressPct =
     engagements.length > 0 ? Math.round((closedEngagementsCount / engagements.length) * 100) : 0;
 
-  const openIssues = issues.filter((i) => i.status !== 'Closed');
-  const overdueIssues = issues.filter((i) => i.isOverdue && i.status !== 'Closed');
-  const dueSoonIssues = issues.filter((i) => i.isDueSoon && i.status !== 'Closed');
+  const isIssueClosed = (status: IssueWorkflowStatus) => status === 'Closed' || status === 'Closed (MAR)';
+  const openIssues = issues.filter((i) => !isIssueClosed(i.status));
+  const overdueIssues = issues.filter((i) => i.isOverdue && !isIssueClosed(i.status));
+  const dueSoonIssues = issues.filter((i) => i.isDueSoon && !isIssueClosed(i.status));
+
+  const computeKpiMetricValue = (metricKey: CustomOverviewKpi['metricKey']): number => {
+    const allWorkpapers = engagements.flatMap((e) => e.workingNotes ?? []);
+    const allFindings = engagements.flatMap((e) => e.findings ?? []);
+    switch (metricKey) {
+      case 'closedIssuesPct':
+        return issues.length > 0
+          ? Math.round((issues.filter((i) => isIssueClosed(i.status)).length / issues.length) * 100)
+          : 0;
+      case 'overdueIssuesCount':
+        return overdueIssues.length;
+      case 'dueIn30DaysCount':
+        return dueSoonIssues.length;
+      case 'highRiskUniversePct':
+        return universe.length > 0 ? Math.round((highUniverseCount / universe.length) * 100) : 0;
+      case 'clearedWorkpapersPct':
+        return allWorkpapers.length > 0
+          ? Math.round((allWorkpapers.filter((w) => w.status === 'Cleared').length / allWorkpapers.length) * 100)
+          : 0;
+      case 'avgFieldworkPct':
+        return engagements.length > 0
+          ? Math.round(engagements.reduce((sum, e) => sum + (e.fieldworkPct || 0), 0) / engagements.length)
+          : 0;
+      case 'totalBudgetedHours':
+        return engagements.reduce((sum, e) => sum + (e.budgetedHours || 0), 0);
+      case 'activeEngagements':
+        return activeEngagementsCount;
+      case 'findingsPerEngagement':
+        return engagements.length > 0
+          ? Number((allFindings.length / engagements.length).toFixed(1))
+          : 0;
+    }
+  };
 
   const reauditWatchlist = universe
     .filter((u) => u.nextDue && u.nextDue.toLowerCase().includes('overdue'))
@@ -295,6 +418,149 @@ export const OverviewView: React.FC<{
             {reauditWatchlist.length} entities on watchlist
           </div>
         </button>
+      </div>
+
+      {/* Custom KPI Builder & Cards (OP-02) */}
+      <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-xl border border-white/75 dark:border-purple-300/15 p-5 shadow-[0_1px_3px_rgba(73,39,133,0.05)]">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-[15px] font-bold text-slate-900 dark:text-purple-50 tracking-tight">
+              Custom operational KPIs
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
+              Track department-scoped audit metrics against target thresholds.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowAddKpiForm((prev) => !prev)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>{showAddKpiForm ? 'Close builder' : 'Add KPI'}</span>
+          </button>
+        </div>
+
+        {showAddKpiForm && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const meta = OVERVIEW_KPI_METRIC_OPTIONS.find((m) => m.key === newKpiMetric);
+              const label = newKpiLabel.trim() || meta?.label || 'Custom KPI';
+              const created: CustomOverviewKpi = {
+                id: `kpi-${Date.now()}`,
+                label,
+                metricKey: newKpiMetric,
+                target: Number.isFinite(newKpiTarget) ? newKpiTarget : meta?.defaultTarget ?? 0,
+                unit: meta?.unit ?? 'count',
+              };
+              persistCustomKpis([...customKpis, created]);
+              setNewKpiLabel('');
+              setShowAddKpiForm(false);
+            }}
+            className="mt-4 p-3.5 rounded-lg border border-purple-200/80 dark:border-purple-300/20 bg-purple-50/50 dark:bg-white/[0.03] grid grid-cols-1 sm:grid-cols-4 gap-3 items-end text-xs"
+          >
+            <div>
+              <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                Metric Source
+              </label>
+              <select
+                value={newKpiMetric}
+                onChange={(e) => {
+                  const key = e.target.value as CustomOverviewKpi['metricKey'];
+                  setNewKpiMetric(key);
+                  const opt = OVERVIEW_KPI_METRIC_OPTIONS.find((m) => m.key === key);
+                  if (opt) setNewKpiTarget(opt.defaultTarget);
+                }}
+                className="w-full px-2.5 py-2 rounded-md border border-slate-300/90 dark:border-purple-300/25 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
+              >
+                {OVERVIEW_KPI_METRIC_OPTIONS.map((opt) => (
+                  <option key={opt.key} value={opt.key}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                KPI Display Title
+              </label>
+              <input
+                type="text"
+                value={newKpiLabel}
+                onChange={(e) => setNewKpiLabel(e.target.value)}
+                placeholder="e.g. Monthly Closure SLA"
+                className="w-full px-2.5 py-2 rounded-md border border-slate-300/90 dark:border-purple-300/25 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                Target Threshold
+              </label>
+              <input
+                type="number"
+                step="0.1"
+                value={newKpiTarget}
+                onChange={(e) => setNewKpiTarget(Number(e.target.value))}
+                className="w-full px-2.5 py-2 rounded-md border border-slate-300/90 dark:border-purple-300/25 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 tabular-nums"
+              />
+            </div>
+            <button
+              type="submit"
+              className="px-3.5 py-2 rounded-md bg-[#492785] hover:bg-[#3b1f6b] text-white font-semibold cursor-pointer whitespace-nowrap"
+            >
+              Save KPI card
+            </button>
+          </form>
+        )}
+
+        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {customKpis.map((kpi) => {
+            const actual = computeKpiMetricValue(kpi.metricKey);
+            const lowerIsBetter = kpi.metricKey === 'overdueIssuesCount' || kpi.metricKey === 'dueIn30DaysCount';
+            const onTarget = lowerIsBetter ? actual <= kpi.target : actual >= kpi.target;
+            const unitSuffix = kpi.unit === '%' ? '%' : kpi.unit === 'hrs' ? ' hrs' : '';
+            return (
+              <div
+                key={kpi.id}
+                className="rounded-lg border border-slate-200/80 dark:border-purple-300/15 bg-white/70 dark:bg-white/[0.03] p-3.5 flex flex-col justify-between"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-purple-200">
+                    {kpi.label}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Remove KPI ${kpi.label}`}
+                    onClick={() => persistCustomKpis(customKpis.filter((item) => item.id !== kpi.id))}
+                    className="text-slate-400 hover:text-rose-600 dark:text-purple-300/60 dark:hover:text-rose-300 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="mt-2 flex items-baseline justify-between gap-2 tabular-nums">
+                  <span className="text-2xl font-bold text-slate-900 dark:text-purple-50 font-mono-tabular">
+                    {actual}{unitSuffix}
+                  </span>
+                  <span
+                    className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
+                      onTarget
+                        ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-200'
+                        : 'bg-amber-50 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200'
+                    }`}
+                  >
+                    Target: {kpi.target}{unitSuffix}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+          {customKpis.length === 0 && (
+            <div className="col-span-full py-4 text-center text-xs text-slate-500 dark:text-purple-300/75">
+              No custom KPI cards configured. Click &ldquo;Add KPI&rdquo; to track custom operational indicators.
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Middle Row: Inherent risk heat map & Re-audit schedule watchlist */}
@@ -574,10 +840,14 @@ export const AuditUniverseView: React.FC<{
   entityTypes?: string[];
   auditCategories?: string[];
   isReauditMode?: boolean;
+  canEditUniverse?: boolean;
+  initialSearchQuery?: string | null;
+  onClearInitialSearch?: () => void;
   onAddUniverseEntity?: (entity: UniverseEntity) => void;
   onUpdateUniverseEntity?: (entity: UniverseEntity) => void;
   onDeleteUniverseEntity?: (id: string) => void;
   onPlanAuditFromUniverse?: (entityId: string) => void;
+  onViewInAnnualPlan?: (engagementRef: string) => void;
 }> = ({
   universe,
   frequencies,
@@ -586,10 +856,14 @@ export const AuditUniverseView: React.FC<{
   auditCategories: sharedAuditCategories,
   universeRecords,
   engagements = [],
+  canEditUniverse = true,
+  initialSearchQuery,
+  onClearInitialSearch,
   onAddUniverseEntity,
   onUpdateUniverseEntity,
   onDeleteUniverseEntity,
   onPlanAuditFromUniverse,
+  onViewInAnnualPlan,
 }) => {
   const [records, setRecords] = useState<UniverseRecord[]>(universeRecords);
   const [dynamicEntityTypes, setDynamicEntityTypes] = useState<string[]>(
@@ -646,16 +920,31 @@ export const AuditUniverseView: React.FC<{
   }, []);
 
   const [searchQuery, setSearchQuery] = useState('');
+
+  React.useEffect(() => {
+    if (initialSearchQuery && initialSearchQuery.trim()) {
+      setSearchQuery(initialSearchQuery.trim());
+      onClearInitialSearch?.();
+    }
+  }, [initialSearchQuery, onClearInitialSearch]);
   const [typeFilters, setTypeFilters] = useState<string[]>([]);
   const [showTypeFilterMenu, setShowTypeFilterMenu] = useState(false);
   const typeFilterRef = React.useRef<HTMLDivElement | null>(null);
   const [categoryFilter, setCategoryFilter] = useState('All categories');
+  const [divisionFilter, setDivisionFilter] = useState('All audit divisions');
   const [riskFilter, setRiskFilter] = useState('All risk levels');
   const [dueFilter, setDueFilter] = useState<'all' | 'due_or_never' | UniverseDueKey>('all');
   const [showAddModal, setShowAddModal] = useState(false);
   const [addModalStep, setAddModalStep] = useState(0);
   const [editModalStep, setEditModalStep] = useState(0);
   const [universeFormError, setUniverseFormError] = useState<string | null>(null);
+
+  const buildDefaultCriteria = (): UniverseRiskCriterion[] => [
+    { id: 'crit-1', name: 'Financial Materiality', weightPct: 30, likelihood: 4, impact: 4 },
+    { id: 'crit-2', name: 'Regulatory / Compliance Exposure', weightPct: 30, likelihood: 4, impact: 4 },
+    { id: 'crit-3', name: 'Control & Operational Complexity', weightPct: 25, likelihood: 3, impact: 4 },
+    { id: 'crit-4', name: 'Transaction Volume / Change Velocity', weightPct: 15, likelihood: 3, impact: 3 },
+  ];
 
   React.useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -679,6 +968,10 @@ export const AuditUniverseView: React.FC<{
   const [newImpact, setNewImpact] = useState(4);
   const [newRiskScore, setNewRiskScore] = useState(16);
   const [newRiskNotes, setNewRiskNotes] = useState('');
+  const [newRiskCriteria, setNewRiskCriteria] = useState<UniverseRiskCriterion[]>(buildDefaultCriteria);
+  const [newOverridingFactor, setNewOverridingFactor] = useState('');
+  const [newAttachments, setNewAttachments] = useState<UniverseAttachment[]>([]);
+  const [newAttachmentRefInput, setNewAttachmentRefInput] = useState('');
   const [scoreOverridden, setScoreOverridden] = useState(false);
   const [newLastAudit, setNewLastAudit] = useState('');
   const [newCycleMonths, setNewCycleMonths] = useState(12);
@@ -697,6 +990,10 @@ export const AuditUniverseView: React.FC<{
   const [editImpact, setEditImpact] = useState(4);
   const [editRiskScore, setEditRiskScore] = useState(16);
   const [editRiskNotes, setEditRiskNotes] = useState('');
+  const [editRiskCriteria, setEditRiskCriteria] = useState<UniverseRiskCriterion[]>(buildDefaultCriteria);
+  const [editOverridingFactor, setEditOverridingFactor] = useState('');
+  const [editAttachments, setEditAttachments] = useState<UniverseAttachment[]>([]);
+  const [editAttachmentRefInput, setEditAttachmentRefInput] = useState('');
   const [editLastAudit, setEditLastAudit] = useState('2026-10-04');
   const [editCycleMonths, setEditCycleMonths] = useState(12);
   const [editCycleOverridden, setEditCycleOverridden] = useState(false);
@@ -764,12 +1061,45 @@ export const AuditUniverseView: React.FC<{
     }
   };
 
+  const computeWeightedCriteriaValues = (criteria: UniverseRiskCriterion[]) => {
+    const totalWeight = criteria.reduce((sum, c) => sum + (Number(c.weightPct) || 0), 0);
+    if (criteria.length === 0 || totalWeight <= 0) {
+      return { totalWeight, weightedL: 3, weightedI: 3, weightedScore: 9 };
+    }
+    const weightedL = Number(
+      (
+        criteria.reduce((sum, c) => sum + c.likelihood * (Number(c.weightPct) || 0), 0) /
+        totalWeight
+      ).toFixed(1)
+    );
+    const weightedI = Number(
+      (
+        criteria.reduce((sum, c) => sum + c.impact * (Number(c.weightPct) || 0), 0) /
+        totalWeight
+      ).toFixed(1)
+    );
+    const weightedScore = Math.round(
+      criteria.reduce((sum, c) => sum + c.likelihood * c.impact * (Number(c.weightPct) || 0), 0) /
+        totalWeight
+    );
+    return {
+      totalWeight,
+      weightedL: Math.min(5, Math.max(1, Math.round(weightedL))),
+      weightedI: Math.min(5, Math.max(1, Math.round(weightedI))),
+      weightedScore: Math.max(1, weightedScore),
+    };
+  };
+
   const handleOpenAddModal = () => {
     setUniverseFormError(null);
     setAddModalStep(0);
     const initialScore = newLikelihood * newImpact;
     setNewRiskScore(initialScore);
     setScoreOverridden(false);
+    setNewRiskCriteria(buildDefaultCriteria());
+    setNewOverridingFactor('');
+    setNewAttachments([]);
+    setNewAttachmentRefInput('');
     const initialCycle = getCycleMonths(calculateRiskLevel(initialScore, newAuditDivisionId), newAuditDivisionId);
     setNewCycleMonths(initialCycle);
     setCycleOverridden(false);
@@ -791,6 +1121,12 @@ export const AuditUniverseView: React.FC<{
     setEditImpact(rec.impact);
     setEditRiskScore(rec.riskScore);
     setEditRiskNotes(rec.riskNotes ?? '');
+    setEditRiskCriteria(
+      rec.riskCriteria && rec.riskCriteria.length > 0 ? rec.riskCriteria : buildDefaultCriteria()
+    );
+    setEditOverridingFactor(rec.overridingFactor ?? '');
+    setEditAttachments(rec.attachments ?? []);
+    setEditAttachmentRefInput('');
     setEditLastAudit(toDateInputValue(rec.lastAudit));
     setEditCycleMonths(rec.cycleMonths || getCycleMonths(rec.riskLevel, rec.auditDivisionId || ''));
     setEditCycleOverridden(false);
@@ -818,6 +1154,13 @@ export const AuditUniverseView: React.FC<{
     const matchesCat =
       categoryFilter === 'All categories' ||
       r.subtitle.trim().toLowerCase() === categoryFilter.trim().toLowerCase();
+    const matchedDiv = auditDivisionRiskScales.find((s) => s.id === divisionFilter);
+    const matchesDivision =
+      divisionFilter === 'All audit divisions' ||
+      r.auditDivisionId === divisionFilter ||
+      (matchedDiv
+        ? r.subtitle.trim().toLowerCase().includes(matchedDiv.name.trim().toLowerCase())
+        : false);
     const matchesRisk =
       riskFilter === 'All risk levels' || r.riskLevel === riskFilter;
     const dueState = computeUniverseEntityDueState(
@@ -830,7 +1173,7 @@ export const AuditUniverseView: React.FC<{
         : dueFilter === 'due_or_never'
         ? dueState.key === 'overdue' || dueState.key === 'never' || dueState.key === 'due'
         : dueState.key === dueFilter;
-    return matchesSearch && matchesType && matchesCat && matchesRisk && matchesDue;
+    return matchesSearch && matchesType && matchesCat && matchesDivision && matchesRisk && matchesDue;
   });
 
   const validateAddEntityStep = (step: number): boolean => {
@@ -915,6 +1258,9 @@ export const AuditUniverseView: React.FC<{
       auditDivisionId: newAuditDivisionId,
       owner: newOwner.trim(),
       riskNotes: newRiskNotes.trim(),
+      riskCriteria: newRiskCriteria,
+      overridingFactor: newOverridingFactor.trim() || undefined,
+      attachments: newAttachments,
       likelihood: newLikelihood,
       impact: newImpact,
       riskScore: score,
@@ -946,6 +1292,9 @@ export const AuditUniverseView: React.FC<{
         cycleMonths: added.cycleMonths,
         defaultLead: added.owner,
         riskNotes: added.riskNotes,
+        riskCriteria: added.riskCriteria,
+        overridingFactor: added.overridingFactor,
+        attachments: added.attachments,
         addedBy: added.addedBy,
         modifiedBy: added.modifiedBy,
         modifiedAt: added.modifiedAt,
@@ -954,6 +1303,9 @@ export const AuditUniverseView: React.FC<{
 
     setNewName('');
     setNewRiskNotes('');
+    setNewOverridingFactor('');
+    setNewAttachments([]);
+    setNewAttachmentRefInput('');
     setScoreOverridden(false);
     setCycleOverridden(false);
     setNextDueOverridden(false);
@@ -1032,6 +1384,9 @@ export const AuditUniverseView: React.FC<{
       auditDivisionId: editAuditDivisionId || undefined,
       owner: editOwner.trim(),
       riskNotes: editRiskNotes.trim(),
+      riskCriteria: editRiskCriteria,
+      overridingFactor: editOverridingFactor.trim() || undefined,
+      attachments: editAttachments,
       likelihood: editLikelihood,
       impact: editImpact,
       riskScore: score,
@@ -1064,6 +1419,9 @@ export const AuditUniverseView: React.FC<{
         cycleMonths: updated.cycleMonths,
         defaultLead: updated.owner,
         riskNotes: updated.riskNotes,
+        riskCriteria: updated.riskCriteria,
+        overridingFactor: updated.overridingFactor,
+        attachments: updated.attachments,
         addedBy: updated.addedBy,
         modifiedBy: updated.modifiedBy,
         modifiedAt: updated.modifiedAt,
@@ -1085,13 +1443,37 @@ export const AuditUniverseView: React.FC<{
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleOpenAddModal}
-          className="px-3.5 py-2 bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold rounded-md transition-colors cursor-pointer"
-        >
-          Add entity
-        </button>
+        {canEditUniverse && (
+          <button
+            type="button"
+            onClick={handleOpenAddModal}
+            className="px-3.5 py-2 bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold rounded-md transition-colors cursor-pointer"
+          >
+            Add entity
+          </button>
+        )}
+      </div>
+
+      {/* Connected Workflow Strip: Universe -> Annual Plan -> Fieldwork */}
+      <div className="mt-4 px-3.5 py-2.5 rounded-md border border-purple-200/75 dark:border-purple-300/20 bg-purple-50/55 dark:bg-purple-500/10 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700 dark:text-purple-100">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="font-bold text-[#492785] dark:text-purple-200">Workflow connection:</span>
+          <span>1. Rate entity &amp; cycle in <strong>Audit Universe</strong></span>
+          <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+          <span>2. Schedule via <strong>Plan audit</strong> or <strong>Annual Plan &rarr; Draft from universe</strong></span>
+          <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+          <span>3. Execute in <strong>Fieldwork</strong> (completed audits auto-update Last Audit &amp; Next Due)</span>
+        </div>
+        {onViewInAnnualPlan && (
+          <button
+            type="button"
+            onClick={() => onViewInAnnualPlan('')}
+            className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#492785] dark:text-purple-200 hover:underline cursor-pointer whitespace-nowrap"
+          >
+            <span>Open Annual Plan</span>
+            <ArrowRight className="w-3 h-3" />
+          </button>
+        )}
       </div>
 
       {/* Filter Bar matching Audit-Management-System (2).png */}
@@ -1177,14 +1559,26 @@ export const AuditUniverseView: React.FC<{
         </div>
 
         <select
-          aria-label="Filter by audit division"
+          aria-label="Filter by division or category"
           value={categoryFilter}
           onChange={(e) => setCategoryFilter(e.target.value)}
           className="px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs font-medium text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
         >
-          <option value="All categories">All divisions / categories</option>
+          <option value="All categories">All categories / units</option>
           {dynamicCategories.map((cat) => (
             <option key={cat} value={cat}>{cat}</option>
+          ))}
+        </select>
+
+        <select
+          aria-label="Filter by audit division"
+          value={divisionFilter}
+          onChange={(e) => setDivisionFilter(e.target.value)}
+          className="px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs font-medium text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+        >
+          <option value="All audit divisions">All audit divisions</option>
+          {auditDivisionRiskScales.map((scale) => (
+            <option key={scale.id} value={scale.id}>{scale.name}</option>
           ))}
         </select>
 
@@ -1215,13 +1609,14 @@ export const AuditUniverseView: React.FC<{
           <option value="ok">Not due</option>
         </select>
 
-        {(typeFilters.length > 0 || categoryFilter !== 'All categories' || riskFilter !== 'All risk levels' || dueFilter !== 'all' || searchQuery.trim() !== '') && (
+        {(typeFilters.length > 0 || categoryFilter !== 'All categories' || divisionFilter !== 'All audit divisions' || riskFilter !== 'All risk levels' || dueFilter !== 'all' || searchQuery.trim() !== '') && (
           <button
             type="button"
             onClick={() => {
               setSearchQuery('');
               setTypeFilters([]);
               setCategoryFilter('All categories');
+              setDivisionFilter('All audit divisions');
               setRiskFilter('All risk levels');
               setDueFilter('all');
             }}
@@ -1275,8 +1670,14 @@ export const AuditUniverseView: React.FC<{
                   </td>
                   <td className="py-3.5 pr-4">
                     <div className="font-bold text-slate-900 dark:text-purple-50">{rec.name}</div>
-                    <div className="text-[10px] text-slate-500 dark:text-purple-300/75 mt-0.5 font-mono-tabular">
-                      {identifier}
+                    <div className="text-[10px] text-slate-500 dark:text-purple-300/75 mt-0.5 font-mono-tabular flex items-center gap-2">
+                      <span>{identifier}</span>
+                      {(rec.attachments?.length || 0) > 0 && (
+                        <span className="inline-flex items-center gap-0.5 text-[#492785] dark:text-purple-300 font-semibold">
+                          <Paperclip className="w-3 h-3" />
+                          {rec.attachments?.length}
+                        </span>
+                      )}
                     </div>
                     <div className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">{rec.subtitle}</div>
                   </td>
@@ -1298,6 +1699,14 @@ export const AuditUniverseView: React.FC<{
                     >
                       {rec.riskLevel}
                     </span>
+                    {rec.overridingFactor && (
+                      <div
+                        title={rec.overridingFactor}
+                        className="text-[10px] font-semibold text-[#492785] dark:text-purple-300 mt-0.5 truncate max-w-[110px]"
+                      >
+                        Overridden
+                      </div>
+                    )}
                   </td>
                   <td className="py-3.5 px-4 text-slate-700 dark:text-purple-200">Every {cycle} mo</td>
                   <td className="py-3.5 px-4 text-slate-800 dark:text-purple-100">{rec.lastAudit}</td>
@@ -1316,6 +1725,17 @@ export const AuditUniverseView: React.FC<{
                     >
                       {liveDueState.label}
                     </div>
+                    {liveDueState.openEngagement && (
+                      <button
+                        type="button"
+                        onClick={() => onViewInAnnualPlan?.(liveDueState.openEngagement!.ref)}
+                        className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-purple-100/75 dark:bg-purple-500/20 text-[10.5px] font-mono-tabular font-semibold text-[#492785] dark:text-purple-200 hover:bg-purple-200/80 dark:hover:bg-purple-500/30 cursor-pointer"
+                        title="Open linked engagement in Annual Audit Plan"
+                      >
+                        <span>{liveDueState.openEngagement.ref} · {liveDueState.openEngagement.status}</span>
+                        <ArrowRight className="w-2.5 h-2.5" />
+                      </button>
+                    )}
                   </td>
                   <td className="py-3.5 px-4 text-slate-700 dark:text-purple-200 text-xs break-all">
                     {rec.addedBy || '—'}
@@ -1328,7 +1748,16 @@ export const AuditUniverseView: React.FC<{
                   </td>
                   <td className="py-3.5 pl-4 text-right">
                     <div className="flex items-center justify-end gap-1.5">
-                      {!liveDueState.openEngagement && onPlanAuditFromUniverse && (
+                      {liveDueState.openEngagement && onViewInAnnualPlan && (
+                        <button
+                          type="button"
+                          onClick={() => onViewInAnnualPlan(liveDueState.openEngagement!.ref)}
+                          className="px-2.5 py-1 bg-white/75 dark:bg-[#1B1330]/75 hover:bg-purple-50/70 dark:hover:bg-white/10 text-[#492785] dark:text-purple-200 border border-purple-200 dark:border-purple-300/25 rounded text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                        >
+                          View in Plan
+                        </button>
+                      )}
+                      {canEditUniverse && !liveDueState.openEngagement && onPlanAuditFromUniverse && (
                         <button
                           type="button"
                           onClick={() => onPlanAuditFromUniverse(rec.id)}
@@ -1337,25 +1766,29 @@ export const AuditUniverseView: React.FC<{
                           Plan audit
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => handleOpenEditModal(rec)}
-                        className="px-2.5 py-1 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-100/60 dark:hover:bg-purple-500/20 text-[#492785] dark:text-purple-300 border border-purple-200 rounded text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0"
-                      >
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRecords((prev) => prev.filter((item) => item.id !== rec.id));
-                          if (onDeleteUniverseEntity) {
-                            onDeleteUniverseEntity(rec.id);
-                          }
-                        }}
-                        className="px-2.5 py-1 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 text-slate-700 dark:text-purple-200 border border-slate-300/90 dark:border-purple-300/25 rounded text-xs font-medium cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        Remove
-                      </button>
+                      {canEditUniverse && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditModal(rec)}
+                            className="px-2.5 py-1 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-100/60 dark:hover:bg-purple-500/20 text-[#492785] dark:text-purple-300 border border-purple-200 rounded text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRecords((prev) => prev.filter((item) => item.id !== rec.id));
+                              if (onDeleteUniverseEntity) {
+                                onDeleteUniverseEntity(rec.id);
+                              }
+                            }}
+                            className="px-2.5 py-1 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 text-slate-700 dark:text-purple-200 border border-slate-300/90 dark:border-purple-300/25 rounded text-xs font-medium cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            Remove
+                          </button>
+                        </>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -1374,14 +1807,20 @@ export const AuditUniverseView: React.FC<{
                     {records.length === 0 ? (
                       <>
                         <p className="text-sm font-semibold text-slate-800 dark:text-purple-100">No auditable entities found</p>
-                        <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-1 mb-4">The audit universe is currently clean and ready for testing. Click &ldquo;Add entity&rdquo; to register your first auditable department, process, or system.</p>
-                        <button
-                          type="button"
-                          onClick={handleOpenAddModal}
-                          className="px-3.5 py-2 bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold rounded-md transition-colors cursor-pointer"
-                        >
-                          + Add Auditable Entity
-                        </button>
+                        <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-1 mb-4">
+                          {canEditUniverse
+                            ? 'The audit universe is currently clean and ready. Click "Add entity" to register your first auditable department, process, or system.'
+                            : 'No auditable entities are currently registered in your visible scope.'}
+                        </p>
+                        {canEditUniverse && (
+                          <button
+                            type="button"
+                            onClick={handleOpenAddModal}
+                            className="px-3.5 py-2 bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold rounded-md transition-colors cursor-pointer"
+                          >
+                            + Add Auditable Entity
+                          </button>
+                        )}
                       </>
                     ) : (
                       <p className="text-xs text-slate-500 dark:text-purple-300/75">No auditable entities match your current filter criteria.</p>
@@ -1668,18 +2107,225 @@ export const AuditUniverseView: React.FC<{
                   </div>
                 </div>
 
+                {/* Weighted Risk Criteria Matrix (AU-04..06) */}
+                {(() => {
+                  const summary = computeWeightedCriteriaValues(newRiskCriteria);
+                  return (
+                    <div className="border border-slate-200/85 dark:border-purple-300/15 rounded-md p-3 bg-white/70 dark:bg-white/[0.03] space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-bold text-slate-900 dark:text-purple-50">
+                            Weighted Risk Criteria Matrix
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-purple-300/75">
+                            Weight total: <strong className={summary.totalWeight === 100 ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'}>{summary.totalWeight}%</strong> · Weighted L×I: {summary.weightedL} × {summary.weightedI} = {summary.weightedScore}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNewLikelihood(summary.weightedL);
+                              setNewImpact(summary.weightedI);
+                              setNewRiskScore(summary.weightedScore);
+                              setScoreOverridden(false);
+                              syncAddScheduleDefaults(summary.weightedScore, newAuditDivisionId, newLastAudit);
+                            }}
+                            className="px-2.5 py-1 rounded bg-[#492785] hover:bg-[#3b1f6b] text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Apply weighted score
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setNewRiskCriteria((prev) => [
+                                ...prev,
+                                { id: `crit-${Date.now()}`, name: 'New risk criterion', weightPct: 10, likelihood: 3, impact: 3 },
+                              ])
+                            }
+                            className="px-2 py-1 rounded border border-slate-300/90 dark:border-purple-300/25 text-[11px] font-semibold text-slate-700 dark:text-purple-200 cursor-pointer"
+                          >
+                            + Add criterion
+                          </button>
+                        </div>
+                      </div>
+                      <div className="space-y-1.5">
+                        {newRiskCriteria.map((crit) => (
+                          <div key={crit.id} className="grid grid-cols-12 gap-1.5 items-center text-[11px]">
+                            <input
+                              type="text"
+                              value={crit.name}
+                              onChange={(e) =>
+                                setNewRiskCriteria((prev) =>
+                                  prev.map((c) => (c.id === crit.id ? { ...c, name: e.target.value } : c))
+                                )
+                              }
+                              className="col-span-5 px-2 py-1 rounded border border-slate-300/90 dark:border-purple-300/25 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
+                            />
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              title="Weight %"
+                              value={crit.weightPct}
+                              onChange={(e) =>
+                                setNewRiskCriteria((prev) =>
+                                  prev.map((c) => (c.id === crit.id ? { ...c, weightPct: Number(e.target.value) } : c))
+                                )
+                              }
+                              className="col-span-2 px-1.5 py-1 rounded border border-slate-300/90 dark:border-purple-300/25 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 tabular-nums"
+                            />
+                            <input
+                              type="number"
+                              min={1}
+                              max={5}
+                              title="Likelihood (1-5)"
+                              value={crit.likelihood}
+                              onChange={(e) =>
+                                setNewRiskCriteria((prev) =>
+                                  prev.map((c) => (c.id === crit.id ? { ...c, likelihood: Number(e.target.value) } : c))
+                                )
+                              }
+                              className="col-span-2 px-1.5 py-1 rounded border border-slate-300/90 dark:border-purple-300/25 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 tabular-nums"
+                            />
+                            <input
+                              type="number"
+                              min={1}
+                              max={5}
+                              title="Impact (1-5)"
+                              value={crit.impact}
+                              onChange={(e) =>
+                                setNewRiskCriteria((prev) =>
+                                  prev.map((c) => (c.id === crit.id ? { ...c, impact: Number(e.target.value) } : c))
+                                )
+                              }
+                              className="col-span-2 px-1.5 py-1 rounded border border-slate-300/90 dark:border-purple-300/25 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 tabular-nums"
+                            />
+                            <button
+                              type="button"
+                              disabled={newRiskCriteria.length <= 1}
+                              onClick={() =>
+                                setNewRiskCriteria((prev) => prev.filter((c) => c.id !== crit.id))
+                              }
+                              className="col-span-1 text-center text-slate-400 hover:text-rose-600 disabled:opacity-40 cursor-pointer"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                    Overriding / Qualitative Factor {scoreOverridden ? '(Recommended for override)' : '(Optional)'}
+                  </label>
+                  <input
+                    type="text"
+                    value={newOverridingFactor}
+                    onChange={(e) => setNewOverridingFactor(e.target.value)}
+                    placeholder="e.g. BSP regulatory directive, recent fraud incident, or system migration"
+                    className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 placeholder:text-slate-400 dark:placeholder:text-purple-300/45 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
+                  />
+                </div>
+
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                     Risk Notes &amp; Assessment Rationale
                   </label>
                   <textarea
-                    rows={3}
+                    rows={2}
                     maxLength={2000}
                     value={newRiskNotes}
                     onChange={(e) => setNewRiskNotes(e.target.value)}
                     placeholder="Document the rationale for this entity's risk assessment."
                     className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 placeholder:text-slate-400 dark:placeholder:text-purple-300/45 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
                   />
+                </div>
+
+                {/* Risk Assessment Supporting Attachments (AU-08) */}
+                <div className="border border-slate-200/85 dark:border-purple-300/15 rounded-md p-3 bg-white/60 dark:bg-white/[0.02] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-purple-200">
+                      Supporting Attachments ({newAttachments.length})
+                    </span>
+                    <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300/90 dark:border-purple-300/25 bg-white dark:bg-[#24193E] text-[11px] font-semibold text-slate-800 dark:text-purple-100 cursor-pointer">
+                      <Paperclip className="w-3 h-3" />
+                      <span>Upload file</span>
+                      <input
+                        type="file"
+                        className="sr-only"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (!f) return;
+                          setNewAttachments((prev) => [
+                            ...prev,
+                            {
+                              id: `uatt-${Date.now()}`,
+                              name: f.name,
+                              size: `${Math.max(1, Math.round(f.size / 1024))} KB`,
+                              uploadedAt: formatAuditDate(new Date().toISOString()),
+                              uploadedBy: getCurrentAccountEmail(),
+                            },
+                          ]);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={newAttachmentRefInput}
+                      onChange={(e) => setNewAttachmentRefInput(e.target.value)}
+                      placeholder="Or add document reference (e.g. BSP Memo 2026-04.pdf)"
+                      className="flex-1 px-2.5 py-1.5 text-[11px] rounded border border-slate-300/90 dark:border-purple-300/25 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ref = newAttachmentRefInput.trim();
+                        if (!ref) return;
+                        setNewAttachments((prev) => [
+                          ...prev,
+                          {
+                            id: `uatt-${Date.now()}`,
+                            name: ref,
+                            size: 'Reference',
+                            uploadedAt: formatAuditDate(new Date().toISOString()),
+                            uploadedBy: getCurrentAccountEmail(),
+                          },
+                        ]);
+                        setNewAttachmentRefInput('');
+                      }}
+                      className="px-2.5 py-1 rounded border border-slate-300/90 dark:border-purple-300/25 text-[11px] font-semibold text-[#492785] dark:text-purple-300 cursor-pointer"
+                    >
+                      Attach ref
+                    </button>
+                  </div>
+                  {newAttachments.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {newAttachments.map((att) => (
+                        <span
+                          key={att.id}
+                          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-purple-50 dark:bg-purple-500/15 border border-purple-200 dark:border-purple-400/25 text-[11px] text-slate-800 dark:text-purple-100"
+                        >
+                          <span>{att.name}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setNewAttachments((prev) => prev.filter((item) => item.id !== att.id))
+                            }
+                            className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                          >
+                            ✕
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -2086,18 +2732,231 @@ export const AuditUniverseView: React.FC<{
                   </div>
                 </div>
 
+                {/* Weighted Risk Criteria Matrix (AU-04..06) */}
+                {(() => {
+                  const summary = computeWeightedCriteriaValues(editRiskCriteria);
+                  return (
+                    <div className="border border-slate-200/85 dark:border-purple-300/15 rounded-md p-3 bg-white/70 dark:bg-white/[0.03] space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-bold text-slate-900 dark:text-purple-50">
+                            Weighted Risk Criteria Matrix
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-purple-300/75">
+                            Weight total: <strong className={summary.totalWeight === 100 ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'}>{summary.totalWeight}%</strong> · Weighted L×I: {summary.weightedL} × {summary.weightedI} = {summary.weightedScore}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditLikelihood(summary.weightedL);
+                              setEditImpact(summary.weightedI);
+                              setEditRiskScore(summary.weightedScore);
+                              const nextCycle = editCycleOverridden
+                                ? editCycleMonths
+                                : getCycleMonths(calculateRiskLevel(summary.weightedScore, editAuditDivisionId), editAuditDivisionId);
+                              if (!editCycleOverridden) setEditCycleMonths(nextCycle);
+                              if (!editNextDueOverridden) {
+                                const nextDueIso = computeNextDueIso(editLastAudit, nextCycle);
+                                if (nextDueIso) {
+                                  setEditNextDue(nextDueIso);
+                                  setEditNextDueStatus(computeNextDueStatus(nextDueIso));
+                                }
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded bg-[#492785] hover:bg-[#3b1f6b] text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Apply weighted score
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditRiskCriteria((prev) => [
+                                ...prev,
+                                { id: `crit-${Date.now()}`, name: 'New risk criterion', weightPct: 10, likelihood: 3, impact: 3 },
+                              ])
+                            }
+                            className="px-2 py-1 rounded border border-slate-300/90 dark:border-purple-300/25 text-[11px] font-semibold text-slate-700 dark:text-purple-200 cursor-pointer"
+                          >
+                            + Add criterion
+                          </button>
+                        </div>
+                      </div>
+                      <div className="space-y-1.5">
+                        {editRiskCriteria.map((crit) => (
+                          <div key={crit.id} className="grid grid-cols-12 gap-1.5 items-center text-[11px]">
+                            <input
+                              type="text"
+                              value={crit.name}
+                              onChange={(e) =>
+                                setEditRiskCriteria((prev) =>
+                                  prev.map((c) => (c.id === crit.id ? { ...c, name: e.target.value } : c))
+                                )
+                              }
+                              className="col-span-5 px-2 py-1 rounded border border-slate-300/90 dark:border-purple-300/25 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
+                            />
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              value={crit.weightPct}
+                              onChange={(e) =>
+                                setEditRiskCriteria((prev) =>
+                                  prev.map((c) => (c.id === crit.id ? { ...c, weightPct: Number(e.target.value) } : c))
+                                )
+                              }
+                              className="col-span-2 px-1.5 py-1 rounded border border-slate-300/90 dark:border-purple-300/25 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 tabular-nums"
+                            />
+                            <input
+                              type="number"
+                              min={1}
+                              max={5}
+                              value={crit.likelihood}
+                              onChange={(e) =>
+                                setEditRiskCriteria((prev) =>
+                                  prev.map((c) => (c.id === crit.id ? { ...c, likelihood: Number(e.target.value) } : c))
+                                )
+                              }
+                              className="col-span-2 px-1.5 py-1 rounded border border-slate-300/90 dark:border-purple-300/25 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 tabular-nums"
+                            />
+                            <input
+                              type="number"
+                              min={1}
+                              max={5}
+                              value={crit.impact}
+                              onChange={(e) =>
+                                setEditRiskCriteria((prev) =>
+                                  prev.map((c) => (c.id === crit.id ? { ...c, impact: Number(e.target.value) } : c))
+                                )
+                              }
+                              className="col-span-2 px-1.5 py-1 rounded border border-slate-300/90 dark:border-purple-300/25 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 tabular-nums"
+                            />
+                            <button
+                              type="button"
+                              disabled={editRiskCriteria.length <= 1}
+                              onClick={() =>
+                                setEditRiskCriteria((prev) => prev.filter((c) => c.id !== crit.id))
+                              }
+                              className="col-span-1 text-center text-slate-400 hover:text-rose-600 disabled:opacity-40 cursor-pointer"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                    Overriding / Qualitative Factor
+                  </label>
+                  <input
+                    type="text"
+                    value={editOverridingFactor}
+                    onChange={(e) => setEditOverridingFactor(e.target.value)}
+                    placeholder="e.g. Regulatory mandate, fraud alert, or system replacement"
+                    className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 placeholder:text-slate-400 dark:placeholder:text-purple-300/45 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
+                  />
+                </div>
+
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
                     Risk Notes &amp; Assessment Rationale
                   </label>
                   <textarea
-                    rows={3}
+                    rows={2}
                     maxLength={2000}
                     value={editRiskNotes}
                     onChange={(e) => setEditRiskNotes(e.target.value)}
                     placeholder="Document the rationale for this entity's risk assessment."
                     className="w-full px-3 py-2 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50 placeholder:text-slate-400 dark:placeholder:text-purple-300/45 border border-slate-300/90 dark:border-purple-300/25 rounded-md focus:outline-none focus:border-[#492785]"
                   />
+                </div>
+
+                {/* Risk Assessment Supporting Attachments (AU-08) */}
+                <div className="border border-slate-200/85 dark:border-purple-300/15 rounded-md p-3 bg-white/60 dark:bg-white/[0.02] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-purple-200">
+                      Supporting Attachments ({editAttachments.length})
+                    </span>
+                    <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300/90 dark:border-purple-300/25 bg-white dark:bg-[#24193E] text-[11px] font-semibold text-slate-800 dark:text-purple-100 cursor-pointer">
+                      <Paperclip className="w-3 h-3" />
+                      <span>Upload file</span>
+                      <input
+                        type="file"
+                        className="sr-only"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (!f) return;
+                          setEditAttachments((prev) => [
+                            ...prev,
+                            {
+                              id: `uatt-${Date.now()}`,
+                              name: f.name,
+                              size: `${Math.max(1, Math.round(f.size / 1024))} KB`,
+                              uploadedAt: formatAuditDate(new Date().toISOString()),
+                              uploadedBy: getCurrentAccountEmail(),
+                            },
+                          ]);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={editAttachmentRefInput}
+                      onChange={(e) => setEditAttachmentRefInput(e.target.value)}
+                      placeholder="Or add document reference..."
+                      className="flex-1 px-2.5 py-1.5 text-[11px] rounded border border-slate-300/90 dark:border-purple-300/25 bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ref = editAttachmentRefInput.trim();
+                        if (!ref) return;
+                        setEditAttachments((prev) => [
+                          ...prev,
+                          {
+                            id: `uatt-${Date.now()}`,
+                            name: ref,
+                            size: 'Reference',
+                            uploadedAt: formatAuditDate(new Date().toISOString()),
+                            uploadedBy: getCurrentAccountEmail(),
+                          },
+                        ]);
+                        setEditAttachmentRefInput('');
+                      }}
+                      className="px-2.5 py-1 rounded border border-slate-300/90 dark:border-purple-300/25 text-[11px] font-semibold text-[#492785] dark:text-purple-300 cursor-pointer"
+                    >
+                      Attach ref
+                    </button>
+                  </div>
+                  {editAttachments.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {editAttachments.map((att) => (
+                        <span
+                          key={att.id}
+                          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-purple-50 dark:bg-purple-500/15 border border-purple-200 dark:border-purple-400/25 text-[11px] text-slate-800 dark:text-purple-100"
+                        >
+                          <span>{att.name}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditAttachments((prev) => prev.filter((item) => item.id !== att.id))
+                            }
+                            className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                          >
+                            ✕
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -2257,12 +3116,24 @@ export const AuditUniverseView: React.FC<{
   );
 };
 
-// 3. TIMELINE VIEW (Exact match to Audit-Management-System (3).png)
+// 3. TIMELINE VIEW (Monthly Calendar of Activities + Annual Gantt toggle)
 export const TimelineView: React.FC<{
   engagements: AuditEngagement[];
+  auditDivisionRiskScales?: AuditDivisionRiskScale[];
   onOpenEngagement: (eng: AuditEngagement) => void;
-}> = ({ engagements, onOpenEngagement }) => {
-  const [selectedYear, setSelectedYear] = useState('2026');
+}> = ({ engagements, auditDivisionRiskScales = [], onOpenEngagement }) => {
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const currentYearNum = new Date().getFullYear();
+  const currentMonthIdx = new Date().getMonth();
+
+  const [viewMode, setViewMode] = useState<'calendar' | 'gantt'>('calendar');
+  const [selectedYear, setSelectedYear] = useState<string>(String(currentYearNum || 2026));
+  const [selectedMonth, setSelectedMonth] = useState<number>(currentMonthIdx);
+  const [selectedDivision, setSelectedDivision] = useState('All');
+  const [selectedStatus, setSelectedStatus] = useState('All');
+  const [activityFilter, setActivityFilter] = useState<'All' | 'engagements' | 'milestones'>('All');
+  const [selectedDateIso, setSelectedDateIso] = useState<string>(todayIso);
+
   const months = [
     'Jan',
     'Feb',
@@ -2278,30 +3149,260 @@ export const TimelineView: React.FC<{
     'Dec',
   ];
 
+  const fullMonths = [
+    'January',
+    'February',
+    'March',
+    'April',
+    'May',
+    'June',
+    'July',
+    'August',
+    'September',
+    'October',
+    'November',
+    'December',
+  ];
+
   const monthMap: Record<string, number> = {
     Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5,
-    Jul: 6, Aug: 7, Sept: 8, Sep: 8, Oct: 9, Nov: 10, Dec: 11
+    Jul: 6, Aug: 7, Sept: 8, Sep: 8, Oct: 9, Nov: 10, Dec: 11,
   };
 
-  const ganttRows = engagements.map((eng) => {
+  const divisionFilterOptions = React.useMemo(() => {
+    const map = new Map<string, string>();
+    auditDivisionRiskScales.forEach((s) => map.set(s.id, s.name));
+    engagements.forEach((e) => {
+      if (e.department && !Array.from(map.values()).includes(e.department)) {
+        map.set(`dept:${e.department}`, e.department);
+      }
+    });
+    return Array.from(map.entries()).map(([id, label]) => ({ id, label }));
+  }, [auditDivisionRiskScales, engagements]);
+
+  const yearOptions = React.useMemo(() => {
+    const yrs = new Set<string>(['2025', '2026', '2027', String(currentYearNum)]);
+    engagements.forEach((e) => {
+      if (e.year) yrs.add(String(e.year));
+    });
+    return Array.from(yrs).sort();
+  }, [engagements, currentYearNum]);
+
+  const statusOptions = React.useMemo(() => {
+    const set = new Set<string>();
+    engagements.forEach((e) => {
+      if (e.status) set.add(e.status);
+    });
+    return Array.from(set).sort();
+  }, [engagements]);
+
+  const filteredTimelineEngagements = React.useMemo(
+    () =>
+      engagements.filter((eng) => {
+        const matchesYear = eng.year ? String(eng.year) === selectedYear : true;
+        const selectedLabel = divisionFilterOptions.find((o) => o.id === selectedDivision)?.label;
+        const matchesDivision =
+          selectedDivision === 'All' ||
+          eng.auditDivisionId === selectedDivision ||
+          (selectedDivision.startsWith('dept:') && eng.department === selectedDivision.slice(5)) ||
+          (selectedLabel ? eng.department === selectedLabel || eng.category === selectedLabel : false);
+        const matchesStatus =
+          selectedStatus === 'All' || eng.status.toLowerCase() === selectedStatus.toLowerCase();
+        return matchesYear && matchesDivision && matchesStatus;
+      }),
+    [engagements, selectedYear, divisionFilterOptions, selectedDivision, selectedStatus]
+  );
+
+  const addDaysIso = (iso: string, days: number): string => {
+    const ms = Date.parse(`${iso}T00:00:00Z`);
+    if (Number.isNaN(ms)) return iso;
+    return new Date(ms + days * 86_400_000).toISOString().slice(0, 10);
+  };
+
+  interface CalendarSpanItem {
+    id: string;
+    ref: string;
+    title: string;
+    lead: string;
+    status: AuditEngagement['status'];
+    riskLevel: AuditRiskLevel;
+    startIso: string;
+    endIso: string;
+    engagement: AuditEngagement;
+  }
+
+  interface CalendarMilestoneItem {
+    id: string;
+    dateIso: string;
+    label: string;
+    owner?: string;
+    completed: boolean;
+    engagement: AuditEngagement;
+  }
+
+  const parsedCalendarData = React.useMemo(() => {
+    const fallbackYear = Number(selectedYear) || currentYearNum || 2026;
+    const spans: CalendarSpanItem[] = [];
+    const milestones: CalendarMilestoneItem[] = [];
+
+    filteredTimelineEngagements.forEach((eng) => {
+      const startIso = parseFlexibleDateToIso(eng.startDate, eng.year || fallbackYear);
+      const rawEndIso = parseFlexibleDateToIso(eng.endDate, eng.year || fallbackYear);
+      const endIso =
+        rawEndIso ||
+        (startIso ? addDaysIso(startIso, Math.max(1, (eng.durationDays || 20) - 1)) : '');
+      if (startIso && endIso) {
+        spans.push({
+          id: eng.id,
+          ref: eng.ref,
+          title: eng.title,
+          lead: eng.lead || 'Unassigned',
+          status: eng.status,
+          riskLevel: eng.riskLevel,
+          startIso: startIso <= endIso ? startIso : endIso,
+          endIso: startIso <= endIso ? endIso : startIso,
+          engagement: eng,
+        });
+      }
+
+      (eng.workflowMilestones || []).forEach((ms) => {
+        const msIso = parseFlexibleDateToIso(ms.endDate || ms.startDate, eng.year || fallbackYear);
+        if (msIso) {
+          milestones.push({
+            id: `${eng.id}-ms-${ms.id}`,
+            dateIso: msIso,
+            label: `${eng.ref}: ${ms.label}`,
+            owner: ms.owner,
+            completed: Boolean(ms.done),
+            engagement: eng,
+          });
+        }
+      });
+
+      (eng.timelineActivities || []).forEach((act) => {
+        const actIso = parseFlexibleDateToIso(act.completedDate || act.dueDate, eng.year || fallbackYear);
+        if (actIso) {
+          milestones.push({
+            id: `${eng.id}-act-${act.id}`,
+            dateIso: actIso,
+            label: `${eng.ref}: ${act.name}`,
+            completed: act.status === 'Completed',
+            engagement: eng,
+          });
+        }
+      });
+    });
+
+    return { spans, milestones };
+  }, [filteredTimelineEngagements, selectedYear, currentYearNum]);
+
+  const yearNum = Number(selectedYear) || currentYearNum || 2026;
+  const daysInSelectedMonth = new Date(Date.UTC(yearNum, selectedMonth + 1, 0)).getUTCDate();
+  const firstWeekdayOfMonth = new Date(Date.UTC(yearNum, selectedMonth, 1)).getUTCDay();
+  const totalCalendarCells = Math.ceil((firstWeekdayOfMonth + daysInSelectedMonth) / 7) * 7;
+
+  const calendarCells = React.useMemo(() => {
+    const monthPrefix = `${yearNum}-${String(selectedMonth + 1).padStart(2, '0')}`;
+    return Array.from({ length: totalCalendarCells }, (_, idx) => {
+      const dayNumber = idx - firstWeekdayOfMonth + 1;
+      if (dayNumber < 1 || dayNumber > daysInSelectedMonth) {
+        return { dayNumber: null as number | null, dateIso: '', spans: [] as CalendarSpanItem[], milestones: [] as CalendarMilestoneItem[] };
+      }
+      const dateIso = `${monthPrefix}-${String(dayNumber).padStart(2, '0')}`;
+      const daySpans =
+        activityFilter === 'milestones'
+          ? []
+          : parsedCalendarData.spans.filter(
+              (sp) => sp.startIso <= dateIso && sp.endIso >= dateIso
+            );
+      const dayMilestones =
+        activityFilter === 'engagements'
+          ? []
+          : parsedCalendarData.milestones.filter((m) => m.dateIso === dateIso);
+      return { dayNumber, dateIso, spans: daySpans, milestones: dayMilestones };
+    });
+  }, [yearNum, selectedMonth, firstWeekdayOfMonth, daysInSelectedMonth, totalCalendarCells, parsedCalendarData, activityFilter]);
+
+  const monthlyActivityCounts = React.useMemo(() => {
+    return months.map((_, mIdx) => {
+      const monthStart = `${yearNum}-${String(mIdx + 1).padStart(2, '0')}-01`;
+      const daysInM = new Date(Date.UTC(yearNum, mIdx + 1, 0)).getUTCDate();
+      const monthEnd = `${yearNum}-${String(mIdx + 1).padStart(2, '0')}-${String(daysInM).padStart(2, '0')}`;
+      const monthPrefix = monthStart.slice(0, 7);
+      const spanCount =
+        activityFilter === 'milestones'
+          ? 0
+          : parsedCalendarData.spans.filter(
+              (sp) => sp.startIso <= monthEnd && sp.endIso >= monthStart
+            ).length;
+      const msCount =
+        activityFilter === 'engagements'
+          ? 0
+          : parsedCalendarData.milestones.filter((m) => m.dateIso.startsWith(monthPrefix)).length;
+      return spanCount + msCount;
+    });
+  }, [yearNum, parsedCalendarData, activityFilter]);
+
+  const handleStepMonth = (delta: number) => {
+    const totalMonths = yearNum * 12 + selectedMonth + delta;
+    const nextYear = Math.floor(totalMonths / 12);
+    const nextMonth = ((totalMonths % 12) + 12) % 12;
+    setSelectedYear(String(nextYear));
+    setSelectedMonth(nextMonth);
+    setSelectedDateIso(`${nextYear}-${String(nextMonth + 1).padStart(2, '0')}-01`);
+  };
+
+  const handleJumpToday = () => {
+    const now = new Date();
+    setSelectedYear(String(now.getFullYear()));
+    setSelectedMonth(now.getMonth());
+    setSelectedDateIso(now.toISOString().slice(0, 10));
+  };
+
+  const selectedDayDetails = React.useMemo(() => {
+    const spans =
+      activityFilter === 'milestones'
+        ? []
+        : parsedCalendarData.spans.filter(
+            (sp) => sp.startIso <= selectedDateIso && sp.endIso >= selectedDateIso
+          );
+    const milestones =
+      activityFilter === 'engagements'
+        ? []
+        : parsedCalendarData.milestones.filter((m) => m.dateIso === selectedDateIso);
+    return { spans, milestones };
+  }, [selectedDateIso, parsedCalendarData, activityFilter]);
+
+  const getEngagementPillClass = (status: AuditEngagement['status']) => {
+    if (status === 'Closed') return 'bg-emerald-100/90 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200 border-emerald-200/80 dark:border-emerald-400/25';
+    if (status === 'Reporting') return 'bg-amber-100/90 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 border-amber-200/80 dark:border-amber-400/25';
+    if (status === 'In progress') return 'bg-[#E4DDF8] dark:bg-purple-500/25 text-[#492785] dark:text-purple-100 border-purple-200/80 dark:border-purple-400/30';
+    return 'bg-sky-100/85 dark:bg-sky-500/20 text-sky-900 dark:text-sky-200 border-sky-200/80 dark:border-sky-400/25';
+  };
+
+  const ganttRows = filteredTimelineEngagements.map((eng) => {
     let startMonthIdx = 0;
-    const parts = eng.startDate ? eng.startDate.split(" ") : [];
-    if (parts.length >= 2) {
-      const mStr = parts[1];
-      startMonthIdx = monthMap[mStr] !== undefined ? monthMap[mStr] : 0;
+    const isoStart = parseFlexibleDateToIso(eng.startDate, eng.year || yearNum);
+    if (isoStart) {
+      startMonthIdx = Number(isoStart.slice(5, 7)) - 1;
+    } else {
+      const parts = eng.startDate ? eng.startDate.split(' ') : [];
+      if (parts.length >= 2 && monthMap[parts[1]] !== undefined) {
+        startMonthIdx = monthMap[parts[1]];
+      }
     }
     const spanMonths = Math.max(0.6, (eng.durationDays || 26) / 30);
     const barColor =
-      eng.status === "Closed"
-        ? "bg-[#1D7A4C]"
-        : eng.status === "Reporting" || eng.status === "In progress"
-        ? "bg-[#D97724]"
-        : "bg-[#6C737A]";
+      eng.status === 'Closed'
+        ? 'bg-[#1D7A4C]'
+        : eng.status === 'Reporting' || eng.status === 'In progress'
+        ? 'bg-[#D97724]'
+        : 'bg-[#6C737A]';
 
     return {
       ref: eng.ref,
       title: eng.title,
-      lead: eng.lead || "—",
+      lead: eng.lead || '—',
       risk: eng.riskLevel,
       startMonthIdx,
       spanMonths,
@@ -2312,46 +3413,403 @@ export const TimelineView: React.FC<{
   });
 
   return (
-    <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
+    <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6 space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h2 className="text-[19px] font-bold text-slate-900 dark:text-purple-50 tracking-tight">
-            Audit engagement timeline {selectedYear}
+            {viewMode === 'calendar'
+              ? `Calendar of activities · ${fullMonths[selectedMonth]} ${selectedYear}`
+              : `Audit engagement timeline ${selectedYear}`}
           </h2>
           <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
-            Gantt schedule of active, reporting, and planned engagements across 12 months.
+            {viewMode === 'calendar'
+              ? 'Click any calendar date to inspect scheduled engagements, fieldwork spans, and milestone deadlines.'
+              : 'Annual 12-month Gantt schedule of active, reporting, and planned engagements.'}
           </p>
         </div>
 
-        <select
-          aria-label="Select timeline year"
-          value={selectedYear}
-          onChange={(e) => setSelectedYear(e.target.value)}
-          className="px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs font-medium text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
-        >
-          <option value="2026">2026</option>
-          <option value="2027">2027</option>
-          <option value="2025">2025</option>
-        </select>
-      </div>
-
-      {/* Month Columns Header */}
-      <div className="mt-6 border-b border-slate-200/85 dark:border-purple-300/15 pb-2">
-        <div className="grid grid-cols-12 text-[11px] font-semibold text-slate-500 dark:text-purple-300/75 uppercase tracking-wider">
-          <div className="col-span-4 pr-4">ENGAGEMENT</div>
-          <div className="col-span-8 grid grid-cols-12 text-center font-mono-tabular">
-            {months.map((m) => (
-              <div key={m}>{m}</div>
-            ))}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-md border border-slate-300/90 dark:border-purple-300/25 bg-white/70 dark:bg-[#1B1330]/70 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setViewMode('calendar')}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded font-semibold cursor-pointer transition-colors ${
+                viewMode === 'calendar'
+                  ? 'bg-[#492785] text-white'
+                  : 'text-slate-700 dark:text-purple-200 hover:bg-purple-50/70 dark:hover:bg-white/10'
+              }`}
+            >
+              <Calendar className="w-3.5 h-3.5" />
+              <span>Calendar</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('gantt')}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded font-semibold cursor-pointer transition-colors ${
+                viewMode === 'gantt'
+                  ? 'bg-[#492785] text-white'
+                  : 'text-slate-700 dark:text-purple-200 hover:bg-purple-50/70 dark:hover:bg-white/10'
+              }`}
+            >
+              <CalendarClock className="w-3.5 h-3.5" />
+              <span>Annual Gantt</span>
+            </button>
           </div>
+
+          <select
+            aria-label="Filter timeline by audit division"
+            value={selectedDivision}
+            onChange={(e) => setSelectedDivision(e.target.value)}
+            className="px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs font-medium text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+          >
+            <option value="All">All audit divisions</option>
+            {divisionFilterOptions.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter timeline by status"
+            value={selectedStatus}
+            onChange={(e) => setSelectedStatus(e.target.value)}
+            className="px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs font-medium text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+          >
+            <option value="All">All statuses</option>
+            {statusOptions.map((st) => (
+              <option key={st} value={st}>{st}</option>
+            ))}
+          </select>
+
+          {viewMode === 'calendar' && (
+            <select
+              aria-label="Filter calendar item type"
+              value={activityFilter}
+              onChange={(e) => setActivityFilter(e.target.value as 'All' | 'engagements' | 'milestones')}
+              className="px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs font-medium text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+            >
+              <option value="All">Engagements + Milestones</option>
+              <option value="engagements">Engagements only</option>
+              <option value="milestones">Milestones only</option>
+            </select>
+          )}
+
+          <select
+            aria-label="Select timeline year"
+            value={selectedYear}
+            onChange={(e) => {
+              setSelectedYear(e.target.value);
+              setSelectedDateIso(`${e.target.value}-${String(selectedMonth + 1).padStart(2, '0')}-01`);
+            }}
+            className="px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs font-medium text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+          >
+            {yearOptions.map((yr) => (
+              <option key={yr} value={yr}>{yr}</option>
+            ))}
+          </select>
         </div>
       </div>
 
-      {/* Gantt Rows */}
-      <div className="divide-y divide-slate-200/70 dark:divide-purple-300/10">
+      {viewMode === 'calendar' ? (
+        <div className="space-y-4">
+          {/* Month Controls + 12-Month Activity Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleStepMonth(-1)}
+                aria-label="Previous month"
+                className="p-1.5 rounded-md border border-slate-300/90 dark:border-purple-300/25 bg-white/80 dark:bg-[#1B1330]/80 hover:bg-purple-50 dark:hover:bg-white/10 text-slate-700 dark:text-purple-100 cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <select
+                aria-label="Select month"
+                value={selectedMonth}
+                onChange={(e) => {
+                  const m = Number(e.target.value);
+                  setSelectedMonth(m);
+                  setSelectedDateIso(`${yearNum}-${String(m + 1).padStart(2, '0')}-01`);
+                }}
+                className="px-3 py-1.5 bg-white/80 dark:bg-[#1B1330]/80 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs font-bold text-slate-900 dark:text-purple-50"
+              >
+                {fullMonths.map((name, idx) => (
+                  <option key={name} value={idx}>{name}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => handleStepMonth(1)}
+                aria-label="Next month"
+                className="p-1.5 rounded-md border border-slate-300/90 dark:border-purple-300/25 bg-white/80 dark:bg-[#1B1330]/80 hover:bg-purple-50 dark:hover:bg-white/10 text-slate-700 dark:text-purple-100 cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={handleJumpToday}
+                className="ml-1 px-2.5 py-1.5 rounded-md border border-slate-300/90 dark:border-purple-300/25 bg-white/80 dark:bg-[#1B1330]/80 hover:bg-purple-50 dark:hover:bg-white/10 text-xs font-semibold text-[#492785] dark:text-purple-200 cursor-pointer"
+              >
+                Today
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600 dark:text-purple-200/80">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-[#E4DDF8] border border-purple-300" />
+                In progress
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-amber-100 border border-amber-300" />
+                Reporting
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-sky-100 border border-sky-300" />
+                Planned / Scheduled
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-emerald-100 border border-emerald-300" />
+                Closed / Done
+              </span>
+            </div>
+          </div>
+
+          {/* Quick Month Selector Strip */}
+          <div className="grid grid-cols-6 sm:grid-cols-12 gap-1">
+            {months.map((mLabel, mIdx) => {
+              const count = monthlyActivityCounts[mIdx] || 0;
+              const isSelectedMonth = mIdx === selectedMonth;
+              return (
+                <button
+                  key={mLabel}
+                  type="button"
+                  onClick={() => {
+                    setSelectedMonth(mIdx);
+                    setSelectedDateIso(`${yearNum}-${String(mIdx + 1).padStart(2, '0')}-01`);
+                  }}
+                  className={`px-2 py-1.5 rounded-md border text-[11px] font-semibold tabular-nums transition-colors cursor-pointer flex items-center justify-between gap-1 ${
+                    isSelectedMonth
+                      ? 'bg-[#492785] text-white border-[#492785]'
+                      : 'bg-white/60 dark:bg-white/[0.04] border-slate-200/85 dark:border-purple-300/15 text-slate-700 dark:text-purple-200 hover:bg-purple-50/70 dark:hover:bg-white/10'
+                  }`}
+                >
+                  <span>{mLabel}</span>
+                  {count > 0 && (
+                    <span
+                      className={`px-1 rounded text-[10px] font-mono-tabular ${
+                        isSelectedMonth
+                          ? 'bg-white/20 text-white'
+                          : 'bg-purple-100/80 dark:bg-purple-500/25 text-[#492785] dark:text-purple-200'
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Calendar Grid + Day Inspector */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+            <div className="xl:col-span-8 border border-slate-200/85 dark:border-purple-300/20 rounded-lg overflow-hidden bg-white/60 dark:bg-[#160F27]/60">
+              <div className="grid grid-cols-7 border-b border-slate-200/85 dark:border-purple-300/20 bg-purple-50/55 dark:bg-white/[0.04] text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-purple-300/80 text-center">
+                {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
+                  <div key={d} className="py-2">
+                    {d}
+                  </div>
+                ))}
+              </div>
+              <div className="grid grid-cols-7 divide-x divide-y divide-slate-200/75 dark:divide-purple-300/15">
+                {calendarCells.map((cell, idx) => {
+                  if (!cell.dayNumber) {
+                    return (
+                      <div
+                        key={`empty-${idx}`}
+                        className="min-h-[96px] bg-slate-50/45 dark:bg-black/15 p-1.5"
+                      />
+                    );
+                  }
+                  const isToday = cell.dateIso === todayIso;
+                  const isSelected = cell.dateIso === selectedDateIso;
+                  const combinedItems = [
+                    ...cell.spans.map((sp) => ({
+                      key: `sp-${sp.id}`,
+                      label: sp.ref,
+                      sub: sp.title,
+                      cls: getEngagementPillClass(sp.status),
+                      isMilestone: false,
+                    })),
+                    ...cell.milestones.map((ms) => ({
+                      key: `ms-${ms.id}`,
+                      label: ms.label,
+                      sub: ms.completed ? 'Completed' : 'Due',
+                      cls: ms.completed
+                        ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-200 border-emerald-200 dark:border-emerald-400/25'
+                        : 'bg-purple-50 dark:bg-purple-500/20 text-[#492785] dark:text-purple-200 border-purple-200 dark:border-purple-400/30',
+                      isMilestone: true,
+                    })),
+                  ];
+                  const visibleItems = combinedItems.slice(0, 3);
+                  const hiddenCount = combinedItems.length - visibleItems.length;
+
+                  return (
+                    <button
+                      key={cell.dateIso}
+                      type="button"
+                      onClick={() => setSelectedDateIso(cell.dateIso)}
+                      className={`min-h-[96px] p-1.5 text-left align-top flex flex-col gap-1 transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'bg-purple-50/85 dark:bg-purple-500/20 ring-1 ring-inset ring-[#492785]'
+                          : 'hover:bg-purple-50/45 dark:hover:bg-white/[0.04]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between w-full">
+                        <span
+                          className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-mono-tabular font-bold ${
+                            isToday
+                              ? 'bg-[#492785] text-white'
+                              : isSelected
+                              ? 'text-[#492785] dark:text-purple-200'
+                              : 'text-slate-800 dark:text-purple-100'
+                          }`}
+                        >
+                          {cell.dayNumber}
+                        </span>
+                        {combinedItems.length > 0 && (
+                          <span className="text-[10px] font-mono-tabular font-semibold text-slate-400 dark:text-purple-300/65">
+                            {combinedItems.length}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="space-y-0.5 w-full overflow-hidden">
+                        {visibleItems.map((item) => (
+                          <div
+                            key={item.key}
+                            title={`${item.label} — ${item.sub}`}
+                            className={`px-1.5 py-0.5 rounded border text-[10px] font-medium truncate ${item.cls}`}
+                          >
+                            {item.isMilestone ? '◆ ' : ''}
+                            {item.label}
+                          </div>
+                        ))}
+                        {hiddenCount > 0 && (
+                          <div className="text-[10px] font-semibold text-[#492785] dark:text-purple-300 px-1">
+                            +{hiddenCount} more
+                          </div>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Selected Day Inspector */}
+            <div className="xl:col-span-4 border border-slate-200/85 dark:border-purple-300/20 rounded-lg bg-white/70 dark:bg-[#1B1330]/75 p-4 space-y-3">
+              <div>
+                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-purple-300/75">
+                  Day schedule
+                </div>
+                <div className="text-base font-bold text-slate-900 dark:text-purple-50 mt-0.5">
+                  {formatDateForDisplay(selectedDateIso)}
+                </div>
+              </div>
+
+              {selectedDayDetails.spans.length === 0 && selectedDayDetails.milestones.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-500 dark:text-purple-300/75 border border-dashed border-slate-200/90 dark:border-purple-300/20 rounded-md px-3">
+                  No engagements or milestones scheduled on {formatDateForDisplay(selectedDateIso)}.
+                </div>
+              ) : (
+                <div className="space-y-2.5 max-h-[460px] overflow-y-auto pr-1">
+                  {selectedDayDetails.milestones.map((ms) => (
+                    <div
+                      key={ms.id}
+                      className="p-3 rounded-md border border-purple-200/80 dark:border-purple-300/20 bg-purple-50/55 dark:bg-purple-500/10 space-y-1.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#492785] dark:text-purple-200">
+                          Milestone Due
+                        </span>
+                        <span
+                          className={`text-[10.5px] font-semibold ${
+                            ms.completed ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {ms.completed ? 'Completed' : 'Target date'}
+                        </span>
+                      </div>
+                      <div className="font-bold text-slate-900 dark:text-purple-50">{ms.label}</div>
+                      {ms.owner && (
+                        <div className="text-[11px] text-slate-600 dark:text-purple-200/80">
+                          Owner: {ms.owner}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onOpenEngagement(ms.engagement)}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#492785] dark:text-purple-200 hover:underline cursor-pointer"
+                      >
+                        <span>Open in Fieldwork</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+
+                  {selectedDayDetails.spans.map((sp) => (
+                    <div
+                      key={sp.id}
+                      className="p-3 rounded-md border border-slate-200/85 dark:border-purple-300/20 bg-white/80 dark:bg-white/[0.04] space-y-1.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono-tabular font-bold text-[#492785] dark:text-purple-200">
+                          {sp.ref}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold ${getEngagementPillClass(sp.status)}`}>
+                          {sp.status}
+                        </span>
+                      </div>
+                      <div className="font-bold text-slate-900 dark:text-purple-50 leading-snug">
+                        {sp.title}
+                      </div>
+                      <div className="text-[11px] text-slate-600 dark:text-purple-200/80 tabular-nums">
+                        {formatDateForDisplay(sp.startIso)} – {formatDateForDisplay(sp.endIso)} · Lead: {sp.lead}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onOpenEngagement(sp.engagement)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#492785] hover:bg-[#3b1f6b] text-white text-[11px] font-semibold cursor-pointer"
+                      >
+                        <span>Open in Fieldwork</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Month Columns Header */}
+          <div className="mt-4 border-b border-slate-200/85 dark:border-purple-300/15 pb-2">
+            <div className="grid grid-cols-12 text-[11px] font-semibold text-slate-500 dark:text-purple-300/75 uppercase tracking-wider">
+              <div className="col-span-4 pr-4">ENGAGEMENT</div>
+              <div className="col-span-8 grid grid-cols-12 text-center font-mono-tabular">
+                {months.map((m) => (
+                  <div key={m}>{m}</div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Gantt Rows */}
+          <div className="divide-y divide-slate-200/70 dark:divide-purple-300/10">
             {ganttRows.map((row) => {
-              const matchedEng =
-                engagements.find((e) => e.id === row.engId) || engagements[0];
+              const matchedEng = engagements.find((e) => e.id === row.engId) || engagements[0];
               const leftPct = (row.startMonthIdx / 12) * 100;
               const widthPct = (row.spanMonths / 12) * 100;
 
@@ -2359,7 +3817,7 @@ export const TimelineView: React.FC<{
                 <div
                   key={row.ref}
                   onClick={() => onOpenEngagement(matchedEng)}
-                  className="grid grid-cols-12 items-center py-3 hover:bg-teal-50/30 cursor-pointer transition-colors"
+                  className="grid grid-cols-12 items-center py-3 hover:bg-purple-50/40 dark:hover:bg-white/[0.04] cursor-pointer transition-colors"
                 >
                   <div className="col-span-4 pr-4">
                     <div className="text-[13px] font-bold text-slate-900 dark:text-purple-50 leading-snug">
@@ -2381,7 +3839,6 @@ export const TimelineView: React.FC<{
                   </div>
 
                   <div className="col-span-8 relative h-6">
-                    {/* 12 Month vertical grid lines */}
                     <div className="absolute inset-0 grid grid-cols-12 pointer-events-none">
                       {months.map((m) => (
                         <div
@@ -2391,7 +3848,6 @@ export const TimelineView: React.FC<{
                       ))}
                     </div>
 
-                    {/* Horizontal Gantt Bar */}
                     <div
                       className={`absolute top-1.5 h-3 rounded-sm ${row.barColor}`}
                       style={{
@@ -2410,7 +3866,9 @@ export const TimelineView: React.FC<{
               </div>
             )}
           </div>
-        </div>
+        </>
+      )}
+    </div>
   );
 };
 
@@ -2430,6 +3888,7 @@ export const IssuesView: React.FC<{
   activeLifecycleStage: LifecycleStageId;
   onValidateAndCloseFinding: (engagementId: string, findingId: string) => void;
   currentUser?: UserProfile;
+  canManageIssues?: boolean;
 }> = ({
   activeLifecycleStage,
   engagements,
@@ -2437,6 +3896,7 @@ export const IssuesView: React.FC<{
   issues: initialIssues,
   onUpdateIssue,
   currentUser,
+  canManageIssues = true,
 }) => {
   const [issues, setIssues] = useState<IssueRegisterItem[]>(initialIssues);
   const [auditeeDirectory, setAuditeeDirectory] = useState<AuditeeUnitRecord[]>(
@@ -2459,13 +3919,21 @@ export const IssuesView: React.FC<{
   const [filterTab, setFilterTab] = useState<string>(
     activeLifecycleStage === 6 ? 'Awaiting closure' : 'Open'
   );
+  const [issueSearch, setIssueSearch] = useState('');
+  const [deptFilter, setDeptFilter] = useState('All');
+  const [engFilter, setEngFilter] = useState('All');
   const [selectedIssue, setSelectedIssue] = useState<IssueRegisterItem | null>(null);
   const [issueModalStep, setIssueModalStep] = useState(0);
-  const [actionMode, setActionMode] = useState<'progress' | 'closure' | 'extension' | 'reassign'>('progress');
+  const [actionMode, setActionMode] = useState<'progress' | 'closure' | 'extension' | 'reassign' | 'mar'>('progress');
   const [progressInput, setProgressInput] = useState<number>(0);
   const [progressNote, setProgressNote] = useState('');
   const [closureRemarks, setClosureRemarks] = useState('');
   const [closureAttachment, setClosureAttachment] = useState('');
+  const [closureBasis, setClosureBasis] = useState('Full implementation verified');
+  const [closureJustification, setClosureJustification] = useState('');
+  const [closureMitigatingControls, setClosureMitigatingControls] = useState('');
+  const [marJustification, setMarJustification] = useState('');
+  const [marMitigatingControls, setMarMitigatingControls] = useState('');
   const [extensionDate, setExtensionDate] = useState('');
   const [extensionReason, setExtensionReason] = useState('');
   const [reassignOwnerKey, setReassignOwnerKey] = useState('');
@@ -2477,26 +3945,80 @@ export const IssuesView: React.FC<{
     ? issues.find((i) => i.id === selectedIssue.id) ?? selectedIssue
     : null;
 
-  const openIssues = issues.filter((i) => i.status !== 'Closed');
-  const overdueIssues = issues.filter((i) => i.isOverdue && i.status !== 'Closed');
-  const dueSoonIssues = issues.filter((i) => i.isDueSoon && i.status !== 'Closed');
-  const awaitingClosureIssues = issues.filter((i) => AWAITING_CLOSURE_STATUSES.includes(i.status));
+  const isClosedStatus = (status: IssueWorkflowStatus) =>
+    status === 'Closed' || status === 'Closed (MAR)';
+
+  const openIssues = issues.filter((i) => !isClosedStatus(i.status));
+  const overdueIssues = issues.filter((i) => i.isOverdue && !isClosedStatus(i.status));
+  const dueSoonIssues = issues.filter((i) => i.isDueSoon && !isClosedStatus(i.status));
+  const awaitingClosureIssues = issues.filter(
+    (i) => AWAITING_CLOSURE_STATUSES.includes(i.status) || i.status === 'For MAR approval'
+  );
   const extensionRequestedIssues = issues.filter(
     (i) => i.status === 'Extension requested' || i.pendingRequest?.status === 'Pending'
   );
-  const closedIssues = issues.filter((i) => i.status === 'Closed');
+  const marPendingIssues = issues.filter(
+    (i) => i.status === 'For MAR approval' || i.status === 'Closed (MAR)'
+  );
+  const closedIssues = issues.filter((i) => isClosedStatus(i.status));
+
+  const departmentBreakdown = React.useMemo(() => {
+    const map = new Map<
+      string,
+      { unit: string; total: number; open: number; overdue: number; dueSoon: number; closed: number }
+    >();
+    issues.forEach((iss) => {
+      const unit = iss.ownerUnit || 'Unassigned';
+      const entry = map.get(unit) ?? { unit, total: 0, open: 0, overdue: 0, dueSoon: 0, closed: 0 };
+      entry.total += 1;
+      if (isClosedStatus(iss.status)) {
+        entry.closed += 1;
+      } else {
+        entry.open += 1;
+        if (iss.isOverdue) entry.overdue += 1;
+        if (iss.isDueSoon) entry.dueSoon += 1;
+      }
+      map.set(unit, entry);
+    });
+    return Array.from(map.values()).sort((a, b) => b.open - a.open || a.unit.localeCompare(b.unit));
+  }, [issues]);
+
+  const engagementFilterOptions = React.useMemo(() => {
+    const map = new Map<string, string>();
+    issues.forEach((iss) => {
+      if (iss.auditRef) {
+        map.set(iss.auditRef, `${iss.auditRef} · ${iss.auditTitle}`);
+      }
+    });
+    return Array.from(map.entries()).map(([ref, label]) => ({ ref, label }));
+  }, [issues]);
 
   const displayed = issues.filter((iss) => {
-    if (filterTab === 'Open') return iss.status !== 'Closed';
-    if (filterTab === 'Overdue') return iss.isOverdue && iss.status !== 'Closed';
-    if (filterTab === 'Awaiting closure' || filterTab === 'For validation') {
-      return AWAITING_CLOSURE_STATUSES.includes(iss.status);
-    }
-    if (filterTab === 'Extension requested') {
-      return iss.status === 'Extension requested' || iss.pendingRequest?.status === 'Pending';
-    }
-    if (filterTab === 'Closed') return iss.status === 'Closed';
-    return true;
+    const matchesTab =
+      filterTab === 'Open'
+        ? !isClosedStatus(iss.status)
+        : filterTab === 'Overdue'
+        ? iss.isOverdue && !isClosedStatus(iss.status)
+        : filterTab === 'Awaiting closure' || filterTab === 'For validation'
+        ? AWAITING_CLOSURE_STATUSES.includes(iss.status) || iss.status === 'For MAR approval'
+        : filterTab === 'Extension requested'
+        ? iss.status === 'Extension requested' || iss.pendingRequest?.status === 'Pending'
+        : filterTab === 'MAR'
+        ? iss.status === 'For MAR approval' || iss.status === 'Closed (MAR)'
+        : filterTab === 'Closed'
+        ? isClosedStatus(iss.status)
+        : true;
+    const matchesDept = deptFilter === 'All' || (iss.ownerUnit || 'Unassigned') === deptFilter;
+    const matchesEng = engFilter === 'All' || iss.auditRef === engFilter;
+    const q = issueSearch.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      iss.ref.toLowerCase().includes(q) ||
+      iss.title.toLowerCase().includes(q) ||
+      iss.owner.toLowerCase().includes(q) ||
+      iss.ownerUnit.toLowerCase().includes(q) ||
+      iss.auditRef.toLowerCase().includes(q);
+    return matchesTab && matchesDept && matchesEng && matchesSearch;
   });
 
   const actorName = currentUser?.name || getCurrentAccountEmail();
@@ -2580,7 +4102,16 @@ export const IssuesView: React.FC<{
     setProgressNote('');
   };
 
+  const hasBlockingRequest = (iss: IssueRegisterItem) =>
+    iss.pendingRequest?.status === 'Pending' ||
+    AWAITING_CLOSURE_STATUSES.includes(iss.status) ||
+    iss.status === 'For MAR approval';
+
   const handleSubmitForClosure = (iss: IssueRegisterItem) => {
+    if (hasBlockingRequest(iss)) {
+      setIssueNotice('Resolve the active closure, MAR, extension, or reassignment request before submitting another request.');
+      return;
+    }
     const remarks = closureRemarks.trim();
     if (!remarks) return;
     const { nextStatus, resolvedHead } = computeInitialClosureStepStatus(iss, auditeeDirectory);
@@ -2591,16 +4122,69 @@ export const IssuesView: React.FC<{
       status: nextStatus,
       auditeeHead: resolvedHead || iss.auditeeHead,
       evidenceNote: fullNote,
-      updates: appendUpdate(iss, 'closure', `Submitted for closure: ${fullNote}`, 100),
+      basisOfClosure: closureBasis,
+      justification: closureJustification.trim() || undefined,
+      mitigatingControls: closureMitigatingControls.trim() || undefined,
+      updates: appendUpdate(
+        iss,
+        'closure',
+        `Submitted for closure [${closureBasis}]: ${fullNote}${closureJustification.trim() ? ` · Justification: ${closureJustification.trim()}` : ''}`,
+        100
+      ),
       modifiedBy: getCurrentAccountEmail(),
       modifiedAt: new Date().toISOString(),
     };
     commitIssueUpdate(updated, `${iss.ref} submitted to "${nextStatus}".`);
     setClosureRemarks('');
     setClosureAttachment('');
+    setClosureJustification('');
+    setClosureMitigatingControls('');
+  };
+
+  const handleRequestMar = (iss: IssueRegisterItem) => {
+    if (hasBlockingRequest(iss)) {
+      setIssueNotice('Resolve the active pending request before submitting a Management Acceptance of Risk (MAR) request.');
+      return;
+    }
+    const just = marJustification.trim();
+    const controls = marMitigatingControls.trim();
+    if (!just || !controls) return;
+    const req: IssuePendingRequest = {
+      id: `req-${Date.now()}`,
+      kind: 'mar',
+      requestedBy: actorName,
+      requestedAt: nowLabel(),
+      reason: just,
+      basisOfClosure: 'Management Acceptance of Risk (MAR)',
+      justification: just,
+      mitigatingControls: controls,
+      status: 'Pending',
+    };
+    const updated: IssueRegisterItem = {
+      ...iss,
+      status: 'For MAR approval',
+      basisOfClosure: 'Management Acceptance of Risk (MAR)',
+      justification: just,
+      mitigatingControls: controls,
+      pendingRequest: req,
+      updates: appendUpdate(
+        iss,
+        'closure',
+        `Submitted for MAR approval. Justification: ${just} · Compensating controls: ${controls}`
+      ),
+      modifiedBy: getCurrentAccountEmail(),
+      modifiedAt: new Date().toISOString(),
+    };
+    commitIssueUpdate(updated, `${iss.ref} submitted for Management Acceptance of Risk (MAR) approval.`);
+    setMarJustification('');
+    setMarMitigatingControls('');
   };
 
   const handleRequestExtension = (iss: IssueRegisterItem) => {
+    if (hasBlockingRequest(iss)) {
+      setIssueNotice('Resolve the active pending request before logging a due-date extension.');
+      return;
+    }
     const reason = extensionReason.trim();
     const currentDueIso = toDateInputValue(iss.currentDue);
     if (!extensionDate || (currentDueIso && extensionDate <= currentDueIso) || !reason) return;
@@ -2632,6 +4216,10 @@ export const IssuesView: React.FC<{
   };
 
   const handleRequestReassignment = (iss: IssueRegisterItem) => {
+    if (hasBlockingRequest(iss)) {
+      setIssueNotice('Resolve the active pending request before requesting owner reassignment.');
+      return;
+    }
     const reason = reassignReason.trim();
     const targetUnit = auditeeDirectory.find(
       (d) => `${d.head} (${d.unit})` === reassignOwnerKey || d.id === reassignOwnerKey
@@ -2700,6 +4288,41 @@ export const IssuesView: React.FC<{
       return;
     }
 
+    if (pending.kind === 'mar') {
+      const updated: IssueRegisterItem = approve
+        ? {
+            ...iss,
+            progress: 100,
+            status: 'Closed (MAR)',
+            isOverdue: false,
+            isDueSoon: false,
+            daysStatus: `Closed (MAR) ${nowLabel()}`,
+            closedAt: nowLabel(),
+            closedBy: actorName,
+            marApprover: actorName,
+            pendingRequest: { ...pending, status: 'Approved', decidedBy: actorName, decidedAt: nowLabel() },
+            updates: appendUpdate(
+              iss,
+              'decision',
+              `Management Acceptance of Risk (MAR) approved by ${actorName}. Issue closed under MAR.`,
+              100
+            ),
+            modifiedBy: getCurrentAccountEmail(),
+            modifiedAt: new Date().toISOString(),
+          }
+        : {
+            ...iss,
+            status: iss.isOverdue ? 'Overdue' : 'In progress',
+            pendingRequest: { ...pending, status: 'Rejected', decidedBy: actorName, decidedAt: nowLabel() },
+            updates: appendUpdate(iss, 'decision', `MAR request declined by ${actorName}.`),
+            modifiedBy: getCurrentAccountEmail(),
+            modifiedAt: new Date().toISOString(),
+          };
+      commitIssueUpdate(updated, approve ? `${iss.ref} closed under MAR.` : 'MAR request declined.');
+      if (approve) linkAndCloseFinding(updated);
+      return;
+    }
+
     const matchedNewUnit = auditeeDirectory.find(
       (d) =>
         d.head.toLowerCase() === (pending.requestedOwner || '').toLowerCase() &&
@@ -2736,16 +4359,17 @@ export const IssuesView: React.FC<{
     noteText: string,
     extraFlags?: { contested?: boolean }
   ) => {
-    const isClosing = nextStatus === 'Closed';
+    const isClosing = nextStatus === 'Closed' || nextStatus === 'Closed (MAR)';
     const updated: IssueRegisterItem = {
       ...iss,
       status: nextStatus,
       contested: extraFlags?.contested ?? iss.contested,
       isOverdue: isClosing ? false : iss.isOverdue,
       isDueSoon: isClosing ? false : iss.isDueSoon,
-      daysStatus: isClosing ? `Closed ${nowLabel()}` : iss.daysStatus,
+      daysStatus: isClosing ? `${nextStatus} ${nowLabel()}` : iss.daysStatus,
       closedAt: isClosing ? nowLabel() : iss.closedAt,
       closedBy: isClosing ? actorName : iss.closedBy,
+      marApprover: nextStatus === 'Closed (MAR)' ? actorName : iss.marApprover,
       evidenceNote: isClosing && noteText ? noteText : iss.evidenceNote,
       updates: appendUpdate(iss, 'decision', noteText || `Moved to ${nextStatus}`),
       modifiedBy: getCurrentAccountEmail(),
@@ -2758,17 +4382,61 @@ export const IssuesView: React.FC<{
     setReviewComment('');
   };
 
+  const handleExportIssuesCsv = () => {
+    const header = ['Ref', 'Title', 'Engagement', 'Severity', 'Owner', 'Department', 'Progress %', 'Current Due', 'Status', 'Basis of Closure'];
+    const rows = displayed.map((i) => [
+      i.ref,
+      i.title,
+      `${i.auditRef} - ${i.auditTitle}`,
+      i.severity,
+      i.owner,
+      i.ownerUnit,
+      String(isClosedStatus(i.status) ? 100 : i.progress ?? 0),
+      i.currentDue,
+      i.status,
+      i.basisOfClosure || '',
+    ]);
+    const escCsv = (val: string) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const csvContent = [header, ...rows].map((row) => row.map(escCsv).join(',')).join('\n');
+    downloadCsv(csvContent, `issues-monitoring-${new Date().toISOString().slice(0, 10)}.csv`);
+  };
+
+  const handleExportIssuesWord = () => {
+    const esc = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const deptRowsHtml = departmentBreakdown
+      .map(
+        (d) =>
+          `<tr><td>${esc(d.unit)}</td><td>${d.total}</td><td>${d.open}</td><td>${d.overdue}</td><td>${d.dueSoon}</td><td>${d.closed}</td></tr>`
+      )
+      .join('');
+    const issueRowsHtml = displayed
+      .map(
+        (i) =>
+          `<tr><td>${esc(i.ref)}</td><td>${esc(i.title)}</td><td>${esc(i.auditRef)}</td><td>${esc(i.severity)}</td><td>${esc(i.owner)} (${esc(i.ownerUnit)})</td><td>${esc(i.currentDue)}</td><td>${esc(i.status)}</td></tr>`
+      )
+      .join('');
+    const html = `<html><head><meta charset="utf-8"><title>Issues Monitoring Report</title><style>body{font-family:Arial,sans-serif;font-size:11pt;color:#1e293b}h1,h2{color:#492785}table{border-collapse:collapse;width:100%;margin-top:10px;margin-bottom:18px}th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left}th{background:#f3effb}</style></head><body><h1>Issues Register &amp; Monitoring Report</h1><p>Generated on ${esc(nowLabel())} by ${esc(actorName)} | Open: ${openIssues.length} | Overdue: ${overdueIssues.length} | Due in 30 days: ${dueSoonIssues.length} | Closed: ${closedIssues.length}</p><h2>Department Breakdown</h2><table><thead><tr><th>Department / Unit</th><th>Total</th><th>Open</th><th>Overdue</th><th>Due in 30 Days</th><th>Closed</th></tr></thead><tbody>${deptRowsHtml}</tbody></table><h2>Issue Register (${displayed.length})</h2><table><thead><tr><th>Ref</th><th>Issue</th><th>Audit</th><th>Severity</th><th>Owner</th><th>Current Due</th><th>Status</th></tr></thead><tbody>${issueRowsHtml}</tbody></table></body></html>`;
+    const blob = new Blob([html], { type: 'application/msword' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `issues-monitoring-report-${new Date().toISOString().slice(0, 10)}.doc`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const getStatusBadgeClasses = (status: IssueWorkflowStatus) => {
     if (status === 'Overdue' || status === 'Rejected by engagement lead' || status === 'Returned by auditor') {
       return 'bg-rose-100 text-[#B93829] dark:bg-rose-500/20 dark:text-rose-200';
     }
-    if (status === 'Extension requested') {
+    if (status === 'Extension requested' || status === 'For MAR approval') {
       return 'bg-amber-100 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200';
     }
     if (AWAITING_CLOSURE_STATUSES.includes(status)) {
       return 'bg-[#DCE8FB] text-[#1D4ED8] dark:bg-sky-500/20 dark:text-sky-200';
     }
-    if (status === 'Closed') {
+    if (status === 'Closed' || status === 'Closed (MAR)') {
       return 'bg-[#DCEFE2] text-[#1E6339] dark:bg-emerald-500/20 dark:text-emerald-200';
     }
     if (status === 'Open') {
@@ -2830,6 +4498,73 @@ export const IssuesView: React.FC<{
         </div>
       </div>
 
+      {/* Department Breakdown Matrix (IM-02..04) */}
+      <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-[15px] font-bold text-slate-900 dark:text-purple-50 tracking-tight">
+              Department issue breakdown
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
+              Click a department row to filter the Issue Register below ({deptFilter === 'All' ? 'showing all units' : `filtered: ${deptFilter}`}).
+            </p>
+          </div>
+          {deptFilter !== 'All' && (
+            <button
+              type="button"
+              onClick={() => setDeptFilter('All')}
+              className="px-2.5 py-1 rounded text-xs font-semibold text-[#492785] dark:text-purple-300 border border-purple-200 dark:border-purple-300/25 hover:bg-purple-50/70 dark:hover:bg-white/10 cursor-pointer"
+            >
+              Clear department filter
+            </button>
+          )}
+        </div>
+        <div className="mt-3 overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs tabular-nums">
+            <thead>
+              <tr className="border-b border-slate-200/85 dark:border-purple-300/15 text-[11px] font-semibold text-slate-500 dark:text-purple-300/75 uppercase tracking-wider">
+                <th className="py-2 pr-4">Department / Audit Unit</th>
+                <th className="py-2 px-3 text-right">Total</th>
+                <th className="py-2 px-3 text-right">Open</th>
+                <th className="py-2 px-3 text-right">Overdue</th>
+                <th className="py-2 px-3 text-right">Due in 30 Days</th>
+                <th className="py-2 pl-3 text-right">Closed</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200/60 dark:divide-purple-300/10">
+              {departmentBreakdown.map((dept) => {
+                const selected = deptFilter === dept.unit;
+                return (
+                  <tr
+                    key={dept.unit}
+                    onClick={() => setDeptFilter((prev) => (prev === dept.unit ? 'All' : dept.unit))}
+                    className={`cursor-pointer transition-colors ${
+                      selected
+                        ? 'bg-[#E4DDF8]/70 dark:bg-purple-500/20 font-semibold'
+                        : 'hover:bg-purple-50/50 dark:hover:bg-white/5'
+                    }`}
+                  >
+                    <td className="py-2 pr-4 text-slate-900 dark:text-purple-50 font-medium">{dept.unit}</td>
+                    <td className="py-2 px-3 text-right text-slate-700 dark:text-purple-200 font-mono-tabular">{dept.total}</td>
+                    <td className="py-2 px-3 text-right text-slate-900 dark:text-purple-50 font-mono-tabular font-semibold">{dept.open}</td>
+                    <td className={`py-2 px-3 text-right font-mono-tabular font-semibold ${dept.overdue > 0 ? 'text-[#B93829]' : 'text-slate-500 dark:text-purple-300/70'}`}>{dept.overdue}</td>
+                    <td className={`py-2 px-3 text-right font-mono-tabular ${dept.dueSoon > 0 ? 'text-[#D97724] font-semibold' : 'text-slate-500 dark:text-purple-300/70'}`}>{dept.dueSoon}</td>
+                    <td className="py-2 pl-3 text-right text-emerald-700 dark:text-emerald-300 font-mono-tabular">{dept.closed}</td>
+                  </tr>
+                );
+              })}
+              {departmentBreakdown.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="py-4 text-center text-slate-500 dark:text-purple-300/75">
+                    No department issue statistics available.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       {/* Issue Register Card */}
       <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -2838,16 +4573,39 @@ export const IssuesView: React.FC<{
               Issue register &amp; monitoring
             </h2>
             <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
-              Track remediation progress, reassignment &amp; extension requests, and 4-step closure sign-off.
+              Track remediation progress, MAR requests, reassignment &amp; extension requests, and 4-step closure sign-off.
             </p>
           </div>
 
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportIssuesCsv}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300/90 dark:border-purple-300/25 bg-white/80 dark:bg-[#1B1330]/80 hover:bg-purple-50/70 dark:hover:bg-white/10 text-xs font-semibold text-slate-800 dark:text-purple-100 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportIssuesWord}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Download Word (.doc)</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Status Tabs + Search / Audit Unit / Engagement Name Filters (IM-08) */}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1.5">
             {[
               { id: 'Open', label: `Open ${openIssues.length}` },
               { id: 'Overdue', label: `Overdue ${overdueIssues.length}` },
               { id: 'Awaiting closure', label: `Awaiting closure ${awaitingClosureIssues.length}` },
               { id: 'Extension requested', label: `Extensions ${extensionRequestedIssues.length}` },
+              { id: 'MAR', label: `MAR ${marPendingIssues.length}` },
               { id: 'Closed', label: `Closed ${closedIssues.length}` },
               { id: 'All', label: `All ${issues.length}` },
             ].map((tab) => {
@@ -2867,6 +4625,38 @@ export const IssuesView: React.FC<{
                 </button>
               );
             })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={issueSearch}
+              onChange={(e) => setIssueSearch(e.target.value)}
+              placeholder="Search issue ref, title, owner..."
+              className="w-48 px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 placeholder:text-slate-400 focus:outline-none focus:border-[#492785]"
+            />
+            <select
+              aria-label="Filter issues by audit unit"
+              value={deptFilter}
+              onChange={(e) => setDeptFilter(e.target.value)}
+              className="px-2.5 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+            >
+              <option value="All">All audit units</option>
+              {departmentBreakdown.map((d) => (
+                <option key={d.unit} value={d.unit}>{d.unit}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter issues by engagement"
+              value={engFilter}
+              onChange={(e) => setEngFilter(e.target.value)}
+              className="max-w-[220px] px-2.5 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+            >
+              <option value="All">All engagements</option>
+              {engagementFilterOptions.map((opt) => (
+                <option key={opt.ref} value={opt.ref}>{opt.label}</option>
+              ))}
+            </select>
           </div>
         </div>
 
@@ -2919,12 +4709,12 @@ export const IssuesView: React.FC<{
                   <td className="py-3.5 px-4 align-top whitespace-nowrap">
                     <div className="w-24">
                       <div className="text-xs font-semibold text-slate-800 dark:text-purple-100">
-                        {iss.status === 'Closed' ? 100 : iss.progress ?? 0}%
+                        {isClosedStatus(iss.status) ? 100 : iss.progress ?? 0}%
                       </div>
                       <div className="w-full h-1.5 bg-slate-200 dark:bg-white/10 rounded-full overflow-hidden mt-1">
                         <div
                           className="h-full bg-[#492785] dark:bg-purple-400 rounded-full"
-                          style={{ width: `${iss.status === 'Closed' ? 100 : iss.progress ?? 0}%` }}
+                          style={{ width: `${isClosedStatus(iss.status) ? 100 : iss.progress ?? 0}%` }}
                         />
                       </div>
                     </div>
@@ -2948,7 +4738,7 @@ export const IssuesView: React.FC<{
                     </span>
                     {iss.pendingRequest?.status === 'Pending' && (
                       <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 mt-1">
-                        Pending {iss.pendingRequest.kind}
+                        Pending {iss.pendingRequest.kind === 'mar' ? 'MAR approval' : iss.pendingRequest.kind}
                       </div>
                     )}
                   </td>
@@ -2961,7 +4751,13 @@ export const IssuesView: React.FC<{
                       type="button"
                       onClick={() => {
                         setIssueModalStep(0);
-                        setActionMode(AWAITING_CLOSURE_STATUSES.includes(iss.status) ? 'closure' : 'progress');
+                        setActionMode(
+                          AWAITING_CLOSURE_STATUSES.includes(iss.status)
+                            ? 'closure'
+                            : iss.status === 'For MAR approval'
+                            ? 'mar'
+                            : 'progress'
+                        );
                         setSelectedIssue(iss);
                         setProgressInput(iss.progress ?? 0);
                         setProgressNote('');
@@ -2969,6 +4765,11 @@ export const IssuesView: React.FC<{
                         setExtensionReason('');
                         setClosureRemarks('');
                         setClosureAttachment('');
+                        setClosureBasis(iss.basisOfClosure || 'Full implementation verified');
+                        setClosureJustification(iss.justification || '');
+                        setClosureMitigatingControls(iss.mitigatingControls || '');
+                        setMarJustification('');
+                        setMarMitigatingControls('');
                         setReassignOwnerKey('');
                         setReassignReason('');
                         setReviewComment('');
@@ -3000,7 +4801,8 @@ export const IssuesView: React.FC<{
       {liveSelectedIssue && (() => {
         const meta = resolveIssueMeta(liveSelectedIssue);
         const currentStepIndex = ISSUE_CLOSURE_STEPS.findIndex((s) => s.key === liveSelectedIssue.status);
-        const isClosed = liveSelectedIssue.status === 'Closed';
+        const isClosed = isClosedStatus(liveSelectedIssue.status);
+        const requestLocked = hasBlockingRequest(liveSelectedIssue);
         const isReturnedOrRejected =
           liveSelectedIssue.status === 'Returned by auditor' ||
           liveSelectedIssue.status === 'Rejected by engagement lead';
@@ -3014,7 +4816,7 @@ export const IssuesView: React.FC<{
           {
             id: 'remediation',
             label: 'Actions & Closure Review',
-            description: 'Record progress, request extensions/reassignment, or complete closure sign-off.',
+            description: 'Record progress, request extensions/reassignment/MAR, or complete closure sign-off.',
           },
           {
             id: 'trail',
@@ -3052,7 +4854,7 @@ export const IssuesView: React.FC<{
                       4-Step Closure Workflow
                     </span>
                     <span className="font-semibold text-[#492785] dark:text-purple-300">
-                      {isClosed ? 'Closed ✓' : liveSelectedIssue.status}
+                      {isClosed ? `${liveSelectedIssue.status} ✓` : liveSelectedIssue.status}
                     </span>
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -3111,6 +4913,28 @@ export const IssuesView: React.FC<{
                       {liveSelectedIssue.actionPlanSummary || '—'}
                     </p>
                   </div>
+                  {(liveSelectedIssue.basisOfClosure || liveSelectedIssue.justification || liveSelectedIssue.mitigatingControls) && (
+                    <div className="px-3.5 py-2.5 space-y-1">
+                      <span className="block text-slate-500 dark:text-purple-300/75 font-medium">
+                        Basis of Closure / MAR Rationale
+                      </span>
+                      {liveSelectedIssue.basisOfClosure && (
+                        <div className="text-slate-800 dark:text-purple-100">
+                          <strong>Basis:</strong> {liveSelectedIssue.basisOfClosure}
+                        </div>
+                      )}
+                      {liveSelectedIssue.justification && (
+                        <div className="text-slate-700 dark:text-purple-200">
+                          <strong>Justification:</strong> {liveSelectedIssue.justification}
+                        </div>
+                      )}
+                      {liveSelectedIssue.mitigatingControls && (
+                        <div className="text-slate-700 dark:text-purple-200">
+                          <strong>Mitigating Controls:</strong> {liveSelectedIssue.mitigatingControls}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -3130,42 +4954,62 @@ export const IssuesView: React.FC<{
                   </div>
                 </div>
 
-                {/* Pending Reassignment / Extension Decision Banner */}
+                {/* Pending Reassignment / Extension / MAR Decision Banner */}
                 {liveSelectedIssue.pendingRequest?.status === 'Pending' && (
                   <div className="p-3.5 rounded-lg border border-amber-300/80 dark:border-amber-400/30 bg-amber-50/85 dark:bg-amber-500/10 space-y-2">
                     <div className="font-bold text-amber-950 dark:text-amber-200">
-                      Pending {liveSelectedIssue.pendingRequest.kind === 'extension' ? 'Extension Request' : 'Reassignment Request'}
+                      Pending{' '}
+                      {liveSelectedIssue.pendingRequest.kind === 'extension'
+                        ? 'Extension Request'
+                        : liveSelectedIssue.pendingRequest.kind === 'mar'
+                        ? 'Management Acceptance of Risk (MAR) Request'
+                        : 'Reassignment Request'}
                     </div>
                     <div className="text-amber-900 dark:text-amber-100">
                       Requested by <strong>{liveSelectedIssue.pendingRequest.requestedBy}</strong> ({liveSelectedIssue.pendingRequest.requestedAt}):{' '}
                       {liveSelectedIssue.pendingRequest.kind === 'extension'
                         ? `New due date ${liveSelectedIssue.pendingRequest.requestedDate}`
+                        : liveSelectedIssue.pendingRequest.kind === 'mar'
+                        ? 'Requesting Management Acceptance of Risk closure'
                         : `Transfer to ${liveSelectedIssue.pendingRequest.requestedOwner} (${liveSelectedIssue.pendingRequest.requestedUnit})`}
                     </div>
                     <div className="text-amber-900/90 dark:text-amber-200/90">
-                      Reason: {liveSelectedIssue.pendingRequest.reason}
+                      Reason / Justification: {liveSelectedIssue.pendingRequest.reason}
                     </div>
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => handleDecidePendingRequest(liveSelectedIssue, true)}
-                        className="px-3 py-1.5 rounded bg-[#492785] hover:bg-[#3b1f6b] text-white font-semibold cursor-pointer whitespace-nowrap"
-                      >
-                        Approve request
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDecidePendingRequest(liveSelectedIssue, false)}
-                        className="px-3 py-1.5 rounded border border-slate-300 dark:border-purple-300/25 bg-white dark:bg-[#24193E] text-slate-800 dark:text-purple-100 font-semibold cursor-pointer whitespace-nowrap"
-                      >
-                        Decline request
-                      </button>
-                    </div>
+                    {liveSelectedIssue.pendingRequest.mitigatingControls && (
+                      <div className="text-amber-900/90 dark:text-amber-200/90">
+                        Mitigating Controls: {liveSelectedIssue.pendingRequest.mitigatingControls}
+                      </div>
+                    )}
+                    {canManageIssues && (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => handleDecidePendingRequest(liveSelectedIssue, true)}
+                          className="px-3 py-1.5 rounded bg-[#492785] hover:bg-[#3b1f6b] text-white font-semibold cursor-pointer whitespace-nowrap"
+                        >
+                          {liveSelectedIssue.pendingRequest.kind === 'mar' ? 'Approve MAR → Closed (MAR)' : 'Approve request'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDecidePendingRequest(liveSelectedIssue, false)}
+                          className="px-3 py-1.5 rounded border border-slate-300 dark:border-purple-300/25 bg-white dark:bg-[#24193E] text-slate-800 dark:text-purple-100 font-semibold cursor-pointer whitespace-nowrap"
+                        >
+                          Decline request
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {!canManageIssues && !isClosed && (
+                  <div className="p-3 rounded-lg border border-slate-200/85 dark:border-purple-300/15 bg-slate-50/80 dark:bg-white/[0.03] text-xs text-slate-700 dark:text-purple-200">
+                    <strong>View-only mode:</strong> Your role does not currently have permission to update remediation or approve issue closure in the Role Permission Matrix.
                   </div>
                 )}
 
                 {/* Active Closure Gate Review Box */}
-                {!isClosed && (AWAITING_CLOSURE_STATUSES.includes(liveSelectedIssue.status) || isReturnedOrRejected) && (
+                {canManageIssues && !isClosed && (AWAITING_CLOSURE_STATUSES.includes(liveSelectedIssue.status) || isReturnedOrRejected) && (
                   <div className="p-3.5 rounded-lg border border-[#492785]/35 dark:border-purple-400/30 bg-purple-50/70 dark:bg-purple-500/10 space-y-2.5">
                     <div className="font-bold text-[#492785] dark:text-purple-200">
                       Closure Gate Actions — Current Gate: {liveSelectedIssue.status}
@@ -3340,23 +5184,33 @@ export const IssuesView: React.FC<{
                   </div>
                 )}
 
-                {!isClosed ? (
+                {canManageIssues && !isClosed ? (
                   <div className="p-3.5 rounded-lg border border-slate-200/85 dark:border-purple-300/15 bg-white/65 dark:bg-white/[0.03] space-y-3">
+                    {requestLocked && (
+                      <div className="px-3 py-2 rounded bg-amber-50/90 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-400/25 text-[11px] text-amber-900 dark:text-amber-200">
+                        An active request or closure review is in progress. Only <strong>Status update</strong> remains available until it is resolved.
+                      </div>
+                    )}
                     <div className="flex flex-wrap gap-1.5">
                       {[
-                        { id: 'progress', label: 'Status update' },
-                        { id: 'closure', label: 'Submit for closure' },
-                        { id: 'extension', label: 'Request extension' },
-                        { id: 'reassign', label: 'Request reassignment' },
+                        { id: 'progress', label: 'Status update', disabled: false },
+                        { id: 'closure', label: 'Submit for closure', disabled: requestLocked },
+                        { id: 'extension', label: 'Request extension', disabled: requestLocked },
+                        { id: 'reassign', label: 'Request reassignment', disabled: requestLocked },
+                        { id: 'mar', label: 'Request MAR', disabled: requestLocked },
                       ].map((mode) => (
                         <button
                           key={mode.id}
                           type="button"
+                          disabled={mode.disabled}
+                          title={mode.disabled ? 'Complete or resolve the active request before creating another request.' : undefined}
                           onClick={() => setActionMode(mode.id as typeof actionMode)}
-                          className={`px-2.5 py-1 rounded-md border font-semibold cursor-pointer whitespace-nowrap ${
-                            actionMode === mode.id
-                              ? 'bg-[#492785] text-white border-[#492785]'
-                              : 'bg-white/80 dark:bg-white/[0.04] text-slate-700 dark:text-purple-200 border-slate-300/90 dark:border-purple-300/20'
+                          className={`px-2.5 py-1 rounded-md border font-semibold whitespace-nowrap ${
+                            mode.disabled
+                              ? 'opacity-45 cursor-not-allowed bg-slate-100 dark:bg-white/[0.02] text-slate-400 border-slate-200 dark:border-purple-300/10'
+                              : actionMode === mode.id
+                              ? 'bg-[#492785] text-white border-[#492785] cursor-pointer'
+                              : 'bg-white/80 dark:bg-white/[0.04] text-slate-700 dark:text-purple-200 border-slate-300/90 dark:border-purple-300/20 cursor-pointer'
                           }`}
                         >
                           {mode.label}
@@ -3405,13 +5259,44 @@ export const IssuesView: React.FC<{
 
                     {actionMode === 'closure' && (
                       <div className="space-y-2.5">
+                        <div>
+                          <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
+                            Basis of Closure
+                          </label>
+                          <select
+                            value={closureBasis}
+                            onChange={(e) => setClosureBasis(e.target.value)}
+                            className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
+                          >
+                            <option value="Full implementation verified">Full implementation verified</option>
+                            <option value="Control redesign completed">Control redesign completed</option>
+                            <option value="Compensating controls implemented">Compensating controls implemented</option>
+                            <option value="Superseded / obsolete process">Superseded / obsolete process</option>
+                          </select>
+                        </div>
                         <textarea
-                          rows={3}
+                          rows={2}
                           value={closureRemarks}
                           onChange={(e) => setClosureRemarks(e.target.value)}
                           placeholder="Summarize implemented control fix and evidence reference..."
                           className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
                         />
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            value={closureJustification}
+                            onChange={(e) => setClosureJustification(e.target.value)}
+                            placeholder="Justification (why control gap is resolved)"
+                            className="px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
+                          />
+                          <input
+                            type="text"
+                            value={closureMitigatingControls}
+                            onChange={(e) => setClosureMitigatingControls(e.target.value)}
+                            placeholder="Mitigating controls (if applicable)"
+                            className="px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
+                          />
+                        </div>
                         <div className="flex flex-wrap items-center gap-2">
                           <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-slate-300/90 dark:border-purple-300/25 bg-white/90 dark:bg-[#24193E]/90 text-slate-800 dark:text-purple-100 font-semibold cursor-pointer">
                             <span>{closureAttachment ? closureAttachment : 'Attach evidence file'}</span>
@@ -3426,7 +5311,7 @@ export const IssuesView: React.FC<{
                           </label>
                           <button
                             type="button"
-                            disabled={!closureRemarks.trim()}
+                            disabled={!closureRemarks.trim() || requestLocked}
                             onClick={() => handleSubmitForClosure(liveSelectedIssue)}
                             className="px-3.5 py-1.5 rounded bg-teal-700 hover:bg-teal-800 text-white font-semibold cursor-pointer disabled:opacity-50"
                           >
@@ -3455,6 +5340,7 @@ export const IssuesView: React.FC<{
                         <button
                           type="button"
                           disabled={
+                            requestLocked ||
                             !extensionDate ||
                             (Boolean(toDateInputValue(liveSelectedIssue.currentDue)) &&
                               extensionDate <= toDateInputValue(liveSelectedIssue.currentDue)) ||
@@ -3494,7 +5380,7 @@ export const IssuesView: React.FC<{
                         />
                         <button
                           type="button"
-                          disabled={!reassignOwnerKey || !reassignReason.trim()}
+                          disabled={requestLocked || !reassignOwnerKey || !reassignReason.trim()}
                           onClick={() => handleRequestReassignment(liveSelectedIssue)}
                           className="px-3.5 py-1.5 rounded bg-[#492785] hover:bg-[#3b1f6b] text-white font-semibold cursor-pointer disabled:opacity-50"
                         >
@@ -3502,10 +5388,44 @@ export const IssuesView: React.FC<{
                         </button>
                       </div>
                     )}
+
+                    {actionMode === 'mar' && (
+                      <div className="space-y-2.5">
+                        <p className="text-[11px] text-slate-600 dark:text-purple-200/80">
+                          Management Acceptance of Risk (MAR) closes an issue without full remediation when executive management accepts residual risk with compensating controls.
+                        </p>
+                        <textarea
+                          rows={2}
+                          value={marJustification}
+                          onChange={(e) => setMarJustification(e.target.value)}
+                          placeholder="Business & risk justification for Management Acceptance of Risk..."
+                          className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
+                        />
+                        <textarea
+                          rows={2}
+                          value={marMitigatingControls}
+                          onChange={(e) => setMarMitigatingControls(e.target.value)}
+                          placeholder="Existing compensating / mitigating controls..."
+                          className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 text-slate-900 dark:text-purple-50"
+                        />
+                        <button
+                          type="button"
+                          disabled={requestLocked || !marJustification.trim() || !marMitigatingControls.trim()}
+                          onClick={() => handleRequestMar(liveSelectedIssue)}
+                          className="px-3.5 py-1.5 rounded bg-amber-700 hover:bg-amber-800 text-white font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          Submit for MAR approval
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : isClosed ? (
+                  <div className="p-3 rounded-lg bg-emerald-50/80 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-400/25 text-emerald-900 dark:text-emerald-200">
+                    This issue has been {liveSelectedIssue.status === 'Closed (MAR)' ? 'closed under Management Acceptance of Risk (MAR)' : 'validated and closed'}{liveSelectedIssue.closedAt ? ` on ${liveSelectedIssue.closedAt}` : ''}.
                   </div>
                 ) : (
-                  <div className="p-3 rounded-lg bg-emerald-50/80 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-400/25 text-emerald-900 dark:text-emerald-200">
-                    This issue has been validated and closed{liveSelectedIssue.closedAt ? ` on ${liveSelectedIssue.closedAt}` : ''}.
+                  <div className="p-3 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] border border-slate-200/85 dark:border-purple-300/20 text-slate-600 dark:text-purple-200">
+                    View-only access: your role does not have edit permission for issue remediation actions in the Role Permission Matrix.
                   </div>
                 )}
               </div>
@@ -3525,6 +5445,8 @@ export const IssuesView: React.FC<{
                     { label: 'Created / Added By', value: liveSelectedIssue.addedBy || '—' },
                     { label: 'Last Modified By', value: liveSelectedIssue.modifiedBy || '—' },
                     { label: 'Last Modified Date', value: formatAuditDate(liveSelectedIssue.modifiedAt) },
+                    { label: 'Basis of Closure', value: liveSelectedIssue.basisOfClosure || 'Pending' },
+                    { label: 'Justification / Mitigating Controls', value: [liveSelectedIssue.justification, liveSelectedIssue.mitigatingControls].filter(Boolean).join(' · ') || 'None recorded' },
                     { label: 'Latest Extension Reason', value: liveSelectedIssue.extensionReason || 'None recorded' },
                     { label: 'Closure Validation Note', value: liveSelectedIssue.evidenceNote || 'Pending closure validation' },
                   ]}
@@ -4040,260 +5962,25 @@ export const DEFAULT_SETUP_ITEMS = [
   },
 ];
 
-const DEFAULT_ACCESS_USERS = [
-  {
-    id: 'acc-1',
-    name: 'M. Santos',
-    title: 'Chief Audit Executive · Internal Audit',
-    email: 'm.santos@citysavings.com.ph',
-    roles: ['System administrator', 'Chief Audit Executive'],
-    scope: 'Full access',
-    status: 'Active',
-    employeeNumber: 'EMP-001',
-    dateGranted: '2026-01-15',
-    lastModified: '2026-01-15',
-    lastLoginDate: '—',
-    failedLoginCount: 0,
-    isLocked: false,
-    requiresPasswordChange: false,
-    mfaEnabled: true,
-    isPrivileged: true,
-  },
-  {
-    id: 'acc-cm',
-    name: 'Christian John Macahilig',
-    title: 'Chief Audit Executive · Internal Audit',
-    email: 'christian.macahilig@citysavings.com.ph',
-    roles: ['System administrator', 'Chief Audit Executive'],
-    scope: 'Full access',
-    status: 'Active',
-    employeeNumber: 'CSB-00001',
-    dateGranted: '2026-01-15',
-    lastModified: '2026-01-15',
-    lastLoginDate: '—',
-    failedLoginCount: 0,
-    isLocked: false,
-    requiresPasswordChange: false,
-    mfaEnabled: true,
-    isPrivileged: true,
-  },
-  {
-    id: 'acc-2',
-    name: 'J. Dela Cruz',
-    title: 'Audit Division Head · Internal Audit',
-    email: 'j.delacruz@citysavings.com.ph',
-    roles: ['System administrator', 'Audit Division Head'],
-    scope: 'Full access',
-    status: 'Active',
-    employeeNumber: 'EMP-002',
-    dateGranted: '2026-01-15',
-    lastModified: '2026-01-15',
-    lastLoginDate: '—',
-    failedLoginCount: 0,
-    isLocked: false,
-    requiresPasswordChange: false,
-    mfaEnabled: true,
-    isPrivileged: true,
-  },
-  {
-    id: 'acc-3',
-    name: 'A. Villanueva',
-    title: 'Audit Supervisor · Internal Audit',
-    email: 'a.villanueva@citysavings.com.ph',
-    roles: ['Audit Supervisor'],
-    scope: 'Assigned + team engagements',
-    status: 'Active',
-    employeeNumber: 'EMP-003',
-    dateGranted: '2026-01-15',
-    lastModified: '2026-01-15',
-    lastLoginDate: '—',
-    failedLoginCount: 0,
-    isLocked: false,
-    requiresPasswordChange: false,
-    mfaEnabled: false,
-    isPrivileged: false,
-  },
-  {
-    id: 'acc-4',
-    name: 'P. Mendoza',
-    title: 'Audit-in-Charge · Internal Audit',
-    email: 'p.mendoza@citysavings.com.ph',
-    roles: ['Audit-in-Charge'],
-    scope: 'Assigned engagements (AUD-2026-006)',
-    status: 'Active',
-    employeeNumber: 'EMP-004',
-    dateGranted: '2026-01-15',
-    lastModified: '2026-01-15',
-    lastLoginDate: '—',
-    failedLoginCount: 0,
-    isLocked: false,
-    requiresPasswordChange: false,
-    mfaEnabled: false,
-    isPrivileged: false,
-  },
-  {
-    id: 'acc-5',
-    name: 'K. Lim',
-    title: 'Assisting Auditor · Internal Audit',
-    email: 'k.lim@citysavings.com.ph',
-    roles: ['Assisting Auditor'],
-    scope: 'Assigned engagements (AUD-2026-004, AUD-2026-005, AUD-2026-007)',
-    status: 'Active',
-    employeeNumber: 'EMP-005',
-    dateGranted: '2026-01-15',
-    lastModified: '2026-01-15',
-    lastLoginDate: '—',
-    failedLoginCount: 0,
-    isLocked: false,
-    requiresPasswordChange: false,
-    mfaEnabled: false,
-    isPrivileged: false,
-  },
-  {
-    id: 'acc-6',
-    name: 'D. Ramos',
-    title: 'Assisting Auditor · Internal Audit',
-    email: 'd.ramos@citysavings.com.ph',
-    roles: ['Assisting Auditor'],
-    scope: 'Assigned engagements (AUD-2027-003)',
-    status: 'Active',
-    employeeNumber: 'EMP-006',
-    dateGranted: '2026-01-15',
-    lastModified: '2026-01-15',
-    lastLoginDate: '—',
-    failedLoginCount: 0,
-    isLocked: false,
-    requiresPasswordChange: false,
-    mfaEnabled: false,
-    isPrivileged: false,
-  },
-  {
-    id: 'acc-7',
-    name: 'B. Tolentino',
-    title: 'Assisting Auditor · Internal Audit',
-    email: 'b.tolentino@citysavings.com.ph',
-    roles: ['Assisting Auditor'],
-    scope: 'Assigned engagements (AUD-2026-003, AUD-2027-001)',
-    status: 'Active',
-    employeeNumber: 'EMP-007',
-    dateGranted: '2026-01-15',
-    lastModified: '2026-01-15',
-    lastLoginDate: '—',
-    failedLoginCount: 0,
-    isLocked: false,
-    requiresPasswordChange: false,
-    mfaEnabled: false,
-    isPrivileged: false,
-  },
-  {
-    id: 'acc-8',
-    name: 'R. Garcia',
-    title: 'Assisting Auditor · Internal Audit',
-    email: 'r.garcia@citysavings.com.ph',
-    roles: ['Assisting Auditor'],
-    scope: 'Assigned engagements (AUD-2026-001, AUD-2027-002)',
-    status: 'Active',
-    employeeNumber: 'EMP-008',
-    dateGranted: '2026-01-15',
-    lastModified: '2026-01-15',
-    lastLoginDate: '—',
-    failedLoginCount: 0,
-    isLocked: false,
-    requiresPasswordChange: false,
-    mfaEnabled: false,
-    isPrivileged: false,
-  },
-  {
-    id: 'acc-9',
-    name: 'L. Fernandez',
-    title: 'Assisting Auditor · Internal Audit',
-    email: 'l.fernandez@citysavings.com.ph',
-    roles: ['Assisting Auditor'],
-    scope: 'Assigned engagements (AUD-2026-002)',
-    status: 'Active',
-    employeeNumber: 'EMP-009',
-    dateGranted: '2026-01-15',
-    lastModified: '2026-01-15',
-    lastLoginDate: '—',
-    failedLoginCount: 0,
-    isLocked: false,
-    requiresPasswordChange: false,
-    mfaEnabled: false,
-    isPrivileged: false,
-  },
-  {
-    id: 'acc-10',
-    name: 'R. Bautista',
-    title: 'VP, Operations · Operations',
-    email: 'r.bautista@citysavings.com.ph',
-    roles: ['Issue Owner (auditee)'],
-    scope: 'Operations · Cash & clearing · Operations · Billing & collection',
-    status: 'Active',
-    employeeNumber: 'EMP-010',
-    dateGranted: '2026-01-15',
-    lastModified: '2026-01-15',
-    lastLoginDate: '—',
-    failedLoginCount: 0,
-    isLocked: false,
-    requiresPasswordChange: false,
-    mfaEnabled: false,
-    isPrivileged: false,
-  },
-  {
-    id: 'acc-11',
-    name: 'E. Navarro',
-    title: 'VP, Chief Information Officer · Information Technology',
-    email: 'e.navarro@citysavings.com.ph',
-    roles: ['Issue Owner (auditee)'],
-    scope: 'IT · Core banking (Temenos T24) · IT · Digital channels · IT · Payment switches',
-    status: 'Active',
-    employeeNumber: 'EMP-011',
-    dateGranted: '2026-01-15',
-    lastModified: '2026-01-15',
-    lastLoginDate: '—',
-    failedLoginCount: 0,
-    isLocked: false,
-    requiresPasswordChange: false,
-    mfaEnabled: false,
-    isPrivileged: false,
-  },
-  {
-    id: 'acc-12',
-    name: 'V. Pascual',
-    title: 'VP, Consumer & Teacher Lending · Lending',
-    email: 'v.pascual@citysavings.com.ph',
-    roles: ['Issue Owner (auditee)'],
-    scope: 'Lending · Salary loans · Lending · Product governance',
-    status: 'Active',
-    employeeNumber: 'EMP-012',
-    dateGranted: '2026-01-15',
-    lastModified: '2026-01-15',
-    lastLoginDate: '—',
-    failedLoginCount: 0,
-    isLocked: false,
-    requiresPasswordChange: false,
-    mfaEnabled: false,
-    isPrivileged: false,
-  },
-  {
-    id: 'acc-13',
-    name: 'C. Dizon',
-    title: 'Chief Compliance Officer · Compliance',
-    email: 'c.dizon@citysavings.com.ph',
-    roles: ['Issue Owner (auditee)'],
-    scope: 'Compliance · AML / CFT',
-    status: 'Active',
-    employeeNumber: 'EMP-013',
-    dateGranted: '2026-01-15',
-    lastModified: '2026-01-15',
-    lastLoginDate: '—',
-    failedLoginCount: 0,
-    isLocked: false,
-    requiresPasswordChange: false,
-    mfaEnabled: false,
-    isPrivileged: false,
-  },
-];
+interface AccessUserRow {
+  id: string;
+  name: string;
+  title: string;
+  email: string;
+  roles: string[];
+  scope: string;
+  status: string;
+  employeeNumber?: string;
+  dateGranted?: string;
+  lastModified?: string;
+  lastLoginDate?: string;
+  failedLoginCount?: number;
+  isLocked?: boolean;
+  requiresPasswordChange?: boolean;
+  passwordLastChanged?: string | null;
+  mfaEnabled?: boolean;
+  isPrivileged?: boolean;
+}
 
 export interface MatrixRow {
   capability: string;
@@ -4417,16 +6104,19 @@ const getDefaultMatrixPermission = (row: MatrixRow, role: AppRoleDefinition): st
 };
 
 export const DEFAULT_ROLE_PERMISSIONS_MATRIX: MatrixRow[] = [
+  { capability: 'Overview Dashboard', sysAdmin: 'Full', cae: 'Full', divHead: 'View', supervising: 'View', inCharge: 'View', assisting: 'View', auditee: 'View' },
   { capability: 'System Setup, Master Data & Settings', sysAdmin: 'Full', cae: 'Full', divHead: 'View', supervising: 'View', inCharge: '—', assisting: '—', auditee: '—' },
   { capability: 'User Accounts & Role Assignments (Access)', sysAdmin: 'Full', cae: 'View', divHead: '—', supervising: '—', inCharge: '—', assisting: '—', auditee: '—' },
   { capability: 'Audit Universe & Inherent Risk Scoring', sysAdmin: 'Full', cae: 'Full', divHead: 'Edit', supervising: 'Edit', inCharge: 'View', assisting: 'View', auditee: '—' },
   { capability: 'Annual Audit Plan & Budgeted Hours', sysAdmin: 'Full', cae: 'Approve & Edit', divHead: 'Propose & Edit', supervising: 'Propose', inCharge: 'View', assisting: 'View', auditee: '—' },
+  { capability: 'Timeline & Calendar of Activities', sysAdmin: 'Full', cae: 'Full', divHead: 'View', supervising: 'View', inCharge: 'View', assisting: 'View', auditee: '—' },
   { capability: 'Stage 02 Notification & Kickoff Memo', sysAdmin: 'Full', cae: 'Issue & Sign', divHead: 'Review & Sign', supervising: 'Review', inCharge: 'Draft', assisting: 'Draft (assigned)', auditee: 'Receive & Acknowledge' },
   { capability: 'Stage 03 Working Papers — Prepare & Submit', sysAdmin: 'Full', cae: 'View all', divHead: 'Review / Reassign', supervising: 'Review / Reassign', inCharge: 'Lead & Prepare', assisting: 'Assigned audit tests', auditee: 'Respond to inquiries' },
   { capability: 'Stage 03 Tier 1 Independent Quality Review', sysAdmin: 'Configure', cae: 'Override', divHead: 'Approve / Return', supervising: 'Approve / Return', inCharge: 'Review notes', assisting: 'Peer reviewer only', auditee: '—' },
   { capability: 'Stage 03 Tier 2 Head of Internal Audit Sign-Off', sysAdmin: 'Configure', cae: 'Final Sign-Off', divHead: 'Sign-Off', supervising: 'Recommend', inCharge: '—', assisting: '—', auditee: '—' },
   { capability: 'Stage 04 Exit Conference & Management Responses', sysAdmin: 'Full', cae: 'Approve', divHead: 'Lead & Facilitate', supervising: 'Facilitate', inCharge: 'Present findings', assisting: 'Record minutes', auditee: 'Submit action plan & target date' },
   { capability: 'Stage 05 Final Audit Report Issuance', sysAdmin: 'Full', cae: 'Approve & Issue', divHead: 'Final Review', supervising: 'Review draft', inCharge: 'Compile draft', assisting: 'Compile draft', auditee: 'Read issued report' },
+  { capability: 'My Audits Portal (Auditee Collaboration)', sysAdmin: 'Full', cae: 'View', divHead: 'View', supervising: 'View', inCharge: 'View', assisting: 'View', auditee: 'Respond & Upload' },
   { capability: 'Stage 06 Follow-up, Extensions & Issue Closure', sysAdmin: 'Full', cae: 'Close Critical/High', divHead: 'Verify & Close', supervising: 'Verify', inCharge: 'Test remediation', assisting: 'Test remediation', auditee: 'Upload remediation evidence' },
 ];
 
@@ -4450,6 +6140,8 @@ export const MasterDataSetupAccessView: React.FC<{
   onUpdateUniverseEntity?: (entity: UniverseEntity) => void;
   onEntityTypesChange?: (types: string[]) => void;
   onAuditCategoriesChange?: (categories: string[]) => void;
+  passwordChangeRequests?: PasswordChangeRequest[];
+  onRefreshPasswordRequests?: () => Promise<void> | void;
 }> = ({
   tab,
   currentUser,
@@ -4470,6 +6162,8 @@ export const MasterDataSetupAccessView: React.FC<{
   onUpdateUniverseEntity,
   onEntityTypesChange,
   onAuditCategoriesChange,
+  passwordChangeRequests: externalPasswordRequests,
+  onRefreshPasswordRequests,
 }) => {
   const isSystemAdmin = isSystemAdminRole(
     currentUser.headerSubtitle || currentUser.roleTitle,
@@ -4543,7 +6237,11 @@ export const MasterDataSetupAccessView: React.FC<{
   });
 
   // ── Access Users state & sync with DB profiles ─────────────────────────────
-  const [accessUsers, setAccessUsers] = useState(DEFAULT_ACCESS_USERS);
+  const [accessUsers, setAccessUsers] = useState<AccessUserRow[]>([]);
+  const [localPasswordRequests, setLocalPasswordRequests] = useState<PasswordChangeRequest[]>([]);
+  const [busyPwRequestId, setBusyPwRequestId] = useState<string | null>(null);
+  const passwordRequests = externalPasswordRequests ?? localPasswordRequests;
+  const pendingPasswordRequests = passwordRequests.filter((r) => r.status === 'Pending');
   const savedRegistryRef = React.useRef<Record<string, { email?: string; scope?: string }>>({});
   const hasUserProfilesRef = React.useRef(userProfiles.length > 0);
   hasUserProfilesRef.current = userProfiles.length > 0;
@@ -4650,7 +6348,7 @@ export const MasterDataSetupAccessView: React.FC<{
       });
     });
     fetchMasterData('setup_checklist', DEFAULT_SETUP_ITEMS).then(setSetupItems);
-    fetchMasterData('access_users_registry', DEFAULT_ACCESS_USERS).then((saved) => {
+    fetchMasterData<AccessUserRow[]>('access_users_registry', []).then((saved) => {
       if (saved && Array.isArray(saved) && saved.length > 0) {
         const normalizedSaved = saved.map((u) => {
           const cleanRoles = Array.isArray(u.roles)
@@ -4671,9 +6369,12 @@ export const MasterDataSetupAccessView: React.FC<{
     });
     fetchMasterData('role_permissions_matrix', DEFAULT_ROLE_PERMISSIONS_MATRIX).then((saved) => {
       if (saved && Array.isArray(saved) && saved.length > 0) {
-        setMatrixRows(saved);
+        setMatrixRows(mergeMatrixWithDefaultRows(saved, DEFAULT_ROLE_PERMISSIONS_MATRIX) as MatrixRow[]);
       }
     });
+    if (!externalPasswordRequests) {
+      void fetchPasswordChangeRequests().then(setLocalPasswordRequests);
+    }
   }, []);
 
   // Sync access users and roleDefinitions whenever userProfiles from Supabase change
@@ -4747,7 +6448,7 @@ export const MasterDataSetupAccessView: React.FC<{
   }, [userProfiles, customRolesState]);
 
   // ── Access tab local security state ────────────────────────────────────────
-  const [masterSubTab, setMasterSubTab] = useState<'classifications' | 'directories' | 'lists'>('classifications');
+  const [masterSubTab, setMasterSubTab] = useState<'classifications' | 'auditors' | 'auditees' | 'lists'>('classifications');
   const [accessSubTab, setAccessSubTab] = useState<'users' | 'roles' | 'security'>('users');
   const [accessNotice, setAccessNotice] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
   const [showAddUserForm, setShowAddUserForm] = useState(false);
@@ -5189,6 +6890,30 @@ export const MasterDataSetupAccessView: React.FC<{
 
   // ── Handlers: Role Permissions Matrix ──────────────────────────────────────
   const handleMatrixPermissionToggle = (rowIdx: number, role: AppRoleDefinition, enabled: boolean) => {
+    const targetRow = matrixRows[rowIdx];
+    const isAdminAccessLock =
+      !enabled &&
+      normalizeRole(role.name) === 'System administrator' &&
+      targetRow?.capability.toLowerCase().includes('user accounts & role assignments');
+    if (isAdminAccessLock) {
+      notifyAccess(
+        'error',
+        'System administrator access to User Accounts & Role Assignments cannot be disabled to prevent administrative lockout.'
+      );
+      return;
+    }
+
+    if (!isEditingMatrix) {
+      setMatrixRowsBeforeEdit(
+        matrixRows.map((row) => ({
+          ...row,
+          rolePermissions: row.rolePermissions ? { ...row.rolePermissions } : undefined,
+          rolePermissionDefaults: row.rolePermissionDefaults ? { ...row.rolePermissionDefaults } : undefined,
+        }))
+      );
+      setIsEditingMatrix(true);
+    }
+
     setMatrixRows((prev) => prev.map((row, index) => {
       if (index !== rowIdx) return row;
       const currentValue = getMatrixValue(row, role);
@@ -6181,7 +7906,8 @@ export const MasterDataSetupAccessView: React.FC<{
         <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-slate-200/85 dark:border-purple-300/15 p-1.5 flex flex-wrap items-center gap-1 shadow-2xs">
           {([
             { id: 'classifications', label: 'Entity Types & Divisions' },
-            { id: 'directories', label: 'Auditors & Auditees' },
+            { id: 'auditors', label: 'Auditors Directory' },
+            { id: 'auditees', label: 'Auditee Directory' },
             { id: 'lists', label: 'Dropdown & Status Lists' },
           ] as const).map((item) => {
             const active = masterSubTab === item.id;
@@ -6610,7 +8336,7 @@ export const MasterDataSetupAccessView: React.FC<{
         </div>
         )}
 
-        {masterSubTab === 'directories' && (
+        {masterSubTab === 'auditors' && (
         <div className="space-y-4">
         {/* Auditors Card */}
         <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
@@ -6780,7 +8506,11 @@ export const MasterDataSetupAccessView: React.FC<{
             </table>
           </div>
         </div>
+        </div>
+        )}
 
+        {masterSubTab === 'auditees' && (
+        <div className="space-y-4">
         {/* Auditee Directory Card */}
         <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
@@ -7525,6 +9255,100 @@ export const MasterDataSetupAccessView: React.FC<{
 
       {accessSubTab === 'users' && (
       <>
+      {/* ── Admin Password Change Approval Queue ────────────────────────── */}
+      {(isSystemAdmin || !accessActive) && pendingPasswordRequests.length > 0 && (
+        <div className="bg-white/80 dark:bg-[#1B1330]/80 backdrop-blur-xl rounded-lg border border-amber-300/80 dark:border-amber-400/30 shadow-2xs p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-[#492785] dark:text-purple-300" />
+              <h2 className="text-[15px] font-bold text-slate-900 dark:text-purple-50 tracking-tight">
+                Pending password change requests ({pendingPasswordRequests.length})
+              </h2>
+            </div>
+            <span className="text-[11px] font-semibold text-amber-800 dark:text-amber-200">
+              Admin approval required before new password activates
+            </span>
+          </div>
+
+          <div className="divide-y divide-slate-200/75 dark:divide-purple-300/15">
+            {pendingPasswordRequests.map((req) => {
+              const busy = busyPwRequestId === req.id;
+              return (
+                <div
+                  key={req.id}
+                  className="py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                >
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="font-bold text-slate-900 dark:text-purple-50">
+                      {req.fullName}{' '}
+                      <span className="font-normal text-slate-500 dark:text-purple-300/75">
+                        ({req.email || req.username})
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-600 dark:text-purple-200/80">
+                      Requested {formatAuditDate(req.requestedAt)}
+                      {req.reason ? ` · Reason: "${req.reason}"` : ''}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusyPwRequestId(req.id);
+                        const res = await approvePasswordChangeRequest(loadSession(), req.id);
+                        if (res.success) {
+                          if (onRefreshPasswordRequests) {
+                            await onRefreshPasswordRequests();
+                          } else {
+                            setLocalPasswordRequests(await fetchPasswordChangeRequests());
+                          }
+                          notifyAccess('success', `Password change approved and activated for ${req.fullName}.`);
+                        } else {
+                          notifyAccess('error', res.error || 'Could not approve password change request.');
+                        }
+                        setBusyPwRequestId(null);
+                      }}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Approve</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusyPwRequestId(req.id);
+                        const res = await rejectPasswordChangeRequest(
+                          loadSession(),
+                          req.id,
+                          'Declined by System Administrator.'
+                        );
+                        if (res.success) {
+                          if (onRefreshPasswordRequests) {
+                            await onRefreshPasswordRequests();
+                          } else {
+                            setLocalPasswordRequests(await fetchPasswordChangeRequests());
+                          }
+                          notifyAccess('success', `Password change request declined for ${req.fullName}.`);
+                        } else {
+                          notifyAccess('error', res.error || 'Could not decline password change request.');
+                        }
+                        setBusyPwRequestId(null);
+                      }}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-rose-300 bg-rose-50 dark:bg-rose-500/15 text-rose-800 dark:text-rose-200 font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Reject</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* ── Top 5 KPI Cards ─────────────────────────────────────────────── */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 p-4 shadow-2xs">
@@ -8715,7 +10539,7 @@ export const MasterDataSetupAccessView: React.FC<{
               )}
             </div>
             <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
-              Toggle access per role, edit permission levels (e.g. Full, Edit, Approve, Review, View), or add/rename capabilities while editing.
+              Click any checkbox directly to toggle role access, then save your changes. Edit permission levels or add custom capabilities anytime.
             </p>
           </div>
 
@@ -8733,7 +10557,7 @@ export const MasterDataSetupAccessView: React.FC<{
                 }}
                 className="px-3.5 py-1.5 bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold rounded-md cursor-pointer transition-colors"
               >
-                ⚙️ Configure matrix
+                Edit permission levels
               </button>
             ) : (
               <>
@@ -8762,6 +10586,21 @@ export const MasterDataSetupAccessView: React.FC<{
             )}
           </div>
         </div>
+
+        {isEditingMatrix && (
+          <div className="mb-3 px-3.5 py-2.5 rounded-md border border-amber-300/80 dark:border-amber-400/30 bg-amber-50/85 dark:bg-amber-500/10 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 dark:text-amber-100">
+            <span>
+              <strong>Unsaved matrix changes:</strong> Review updated role permissions below and click <strong>Save matrix</strong> to apply across the system.
+            </span>
+            <button
+              type="button"
+              onClick={handleSaveMatrix}
+              className="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+            >
+              ✓ Save matrix
+            </button>
+          </div>
+        )}
 
         {isEditingMatrix && (
           <div className="mb-4 p-3 bg-purple-50/60 dark:bg-purple-500/10 border border-purple-200 rounded-md flex flex-wrap items-center gap-2">
@@ -8826,16 +10665,17 @@ export const MasterDataSetupAccessView: React.FC<{
                   {roleDefinitions.map((role) => {
                     const value = getMatrixValue(row, role);
                     const enabled = value.trim() !== '' && value.trim() !== '—';
+                    const canToggleMatrix = !accessActive || isSystemAdmin;
                     return (
                       <td key={role.name} className="py-2.5 px-2">
                         <div className="flex items-center gap-1.5">
                           <input
                             type="checkbox"
                             checked={enabled}
-                            disabled={!isEditingMatrix}
+                            disabled={!canToggleMatrix}
                             onChange={(event) => handleMatrixPermissionToggle(rIdx, role, event.target.checked)}
                             aria-label={`${row.capability} permission for ${role.name}`}
-                            className="h-4 w-4 accent-[#492785] disabled:opacity-70 shrink-0"
+                            className="h-4 w-4 accent-[#492785] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shrink-0"
                           />
                           {enabled && (
                             isEditingMatrix ? (

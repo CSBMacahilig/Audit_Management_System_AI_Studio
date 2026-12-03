@@ -16,6 +16,97 @@ import {
   getScaleMinScore,
 } from '../utils/riskScale';
 import { formatAuditDate, getCurrentAccountEmail } from '../utils/auditMetadata';
+import {
+  DEFAULT_NUMBERING_CONFIG,
+  NumberingConfig,
+  NumberingSchemeRule,
+  setNumberingConfig,
+} from '../utils/identifiers';
+
+interface DocumentTemplateSection {
+  id: string;
+  title: string;
+  defaultBody: string;
+}
+
+interface DocumentTemplateRecord {
+  id: string;
+  document: string;
+  templateName: string;
+  headerText: string;
+  isCustom?: boolean;
+  lastUpdated: string;
+  sections: DocumentTemplateSection[];
+}
+
+const DEFAULT_DOCUMENT_TEMPLATES: DocumentTemplateRecord[] = [
+  {
+    id: 'tpl-nl',
+    document: 'Notification letter to management',
+    templateName: 'Standard notification letter',
+    headerText: 'Notice of Scheduled Internal Audit Engagement',
+    lastUpdated: 'Default',
+    sections: [
+      { id: 's-nl-1', title: 'Engagement Objectives & Scope', defaultBody: 'State the audit period, processes, and control areas covered.' },
+      { id: 's-nl-2', title: 'Assigned Audit Team & Key Dates', defaultBody: 'List Audit-in-Charge, Engagement Supervisor, and planned fieldwork window.' },
+      { id: 's-nl-3', title: 'Initial Document Request & Entrance Conference', defaultBody: 'Confirm entrance meeting schedule and initial PBC items.' },
+    ],
+  },
+  {
+    id: 'tpl-ta',
+    document: 'Audit team assignment memo',
+    templateName: 'Standard team assignment memo',
+    headerText: 'Internal Audit Team Assignment & Independence Confirmation',
+    lastUpdated: 'Default',
+    sections: [
+      { id: 's-ta-1', title: 'Team Roster & Roles', defaultBody: 'Specify Engagement Supervisor, Audit-in-Charge, and Staff Auditors.' },
+      { id: 's-ta-2', title: 'Objectivity & Independence Attestation', defaultBody: 'Confirm no conflicts of interest with the auditee unit over the past 12 months.' },
+    ],
+  },
+  {
+    id: 'tpl-tl',
+    document: 'Audit timeline & work schedule',
+    templateName: 'Standard timeline & work schedule',
+    headerText: 'Audit Milestone & Fieldwork Work Schedule',
+    lastUpdated: 'Default',
+    sections: [
+      { id: 's-tl-1', title: '9-Milestone Schedule', defaultBody: 'Planning, Notification, Entrance, Fieldwork, Draft Report, Exit Conference, Final Report.' },
+    ],
+  },
+  {
+    id: 'tpl-drl',
+    document: 'Document request list',
+    templateName: 'Standard document request list',
+    headerText: 'Provided-By-Client (PBC) Document Request List',
+    lastUpdated: 'Default',
+    sections: [
+      { id: 's-drl-1', title: 'Policies, SOPs & Governance Artifacts', defaultBody: 'Current board/management approved policies, organizational charts, and process flows.' },
+      { id: 's-drl-2', title: 'System Extracts & Transaction Populations', defaultBody: 'Full population extracts with control logs for sample selection.' },
+    ],
+  },
+  {
+    id: 'tpl-rpt',
+    document: 'Internal audit report',
+    templateName: 'Standard internal audit report',
+    headerText: 'Internal Audit Engagement Report & Management Action Plans',
+    lastUpdated: 'Default',
+    sections: [
+      { id: 's-rpt-1', title: 'Executive Summary & Overall Rating', defaultBody: 'Summarize engagement conclusion, overall control rating, and key themes.' },
+      { id: 's-rpt-2', title: 'Observations, 5-C Analysis & Action Plans', defaultBody: 'Detail Condition, Criteria, Cause, Effect, Recommendation, and Management Responses.' },
+    ],
+  },
+  {
+    id: 'tpl-ap',
+    document: 'Annual Internal Audit Plan memo',
+    templateName: 'Standard annual plan memo',
+    headerText: 'Annual Risk-Based Internal Audit Plan',
+    lastUpdated: 'Default',
+    sections: [
+      { id: 's-ap-1', title: 'Risk Assessment Methodology & Universe Coverage', defaultBody: 'Explain risk scoring weights, cycle frequencies, and regulatory mandates.' },
+      { id: 's-ap-2', title: 'Resource Capacity & Budget Allocation', defaultBody: 'Summarize planned audit hours vs. available auditor capacity.' },
+    ],
+  },
+];
 
 const DEFAULT_SIGNATORY_OPTIONS = [
   'M. Santos – Chief Audit Executive',
@@ -43,6 +134,7 @@ interface SettingsViewProps {
   userProfiles?: UserProfile[];
   onSaveSizing?: (sizing: SizingConfig[]) => void;
   onResetSystemForUAT?: () => Promise<void> | void;
+  liveRecordCount?: number;
 }
 
 interface EditableSizingRow {
@@ -115,6 +207,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   userProfiles = [],
   onSaveSizing,
   onResetSystemForUAT,
+  liveRecordCount = 0,
 }) => {
   const [high, setHigh] = useState(frequencies.high);
   const [med, setMed] = useState(frequencies.medium);
@@ -176,22 +269,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   );
   const [signatoryOptions, setSignatoryOptions] = useState(DEFAULT_SIGNATORY_OPTIONS);
 
-  useEffect(() => {
-    fetchActiveMasterData('signatories', DEFAULT_SIGNATORY_OPTIONS).then((options) => {
-      if (options.length > 0) setSignatoryOptions(options);
-    });
-    fetchMasterData<Array<{ name: string; role: string; email: string; isActive?: boolean }>>('auditors', []).then((auds) => {
-      if (Array.isArray(auds)) {
-        setAuditorPool(auds);
-      }
-    });
-  }, []);
-
-  useEffect(() => {
-    setDivisionAssignmentsDraft(auditorDivisionAssignments);
-  }, [auditorDivisionAssignments]);
-
-  const [docSignatories, setDocSignatories] = useState([
+  const DEFAULT_DOC_SIGNATORIES = [
     {
       id: 'sig-1',
       document: 'Notification letter to management',
@@ -227,46 +305,95 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       signedBy: 'M. Santos – Chief Audit Executive',
       notedBy: 'E. Bautista – Chair, Board Audit Committee',
     },
-  ]);
+  ];
+
+  const [docSignatories, setDocSignatories] = useState(DEFAULT_DOC_SIGNATORIES);
+
+  useEffect(() => {
+    fetchActiveMasterData('signatories', DEFAULT_SIGNATORY_OPTIONS).then((options) => {
+      if (options.length > 0) setSignatoryOptions(options);
+    });
+    fetchMasterData<Array<{ name: string; role: string; email: string; isActive?: boolean }>>('auditors', []).then((auds) => {
+      if (Array.isArray(auds)) {
+        setAuditorPool(auds);
+      }
+    });
+    fetchMasterData<NumberingConfig>('numbering_config', DEFAULT_NUMBERING_CONFIG).then((cfg) => {
+      if (cfg && typeof cfg === 'object') {
+        const merged: NumberingConfig = {
+          audit: { ...DEFAULT_NUMBERING_CONFIG.audit, ...(cfg.audit ?? {}) },
+          workingNote: { ...DEFAULT_NUMBERING_CONFIG.workingNote, ...(cfg.workingNote ?? {}) },
+          finding: { ...DEFAULT_NUMBERING_CONFIG.finding, ...(cfg.finding ?? {}) },
+          issue: { ...DEFAULT_NUMBERING_CONFIG.issue, ...(cfg.issue ?? {}) },
+          report: { ...DEFAULT_NUMBERING_CONFIG.report, ...(cfg.report ?? {}) },
+        };
+        setNumberingDraft(merged);
+        setNumberingConfig(merged);
+      }
+    });
+    fetchMasterData<DocumentTemplateRecord[]>('document_templates_config', DEFAULT_DOCUMENT_TEMPLATES).then((tpls) => {
+      if (Array.isArray(tpls) && tpls.length > 0) {
+        setDocumentTemplates(tpls);
+      }
+    });
+    fetchMasterData<{
+      orgName?: string;
+      iaUnit?: string;
+      address?: string;
+      contactLine?: string;
+      defaultCc?: string;
+    }>('letterhead_config', {}).then((lh) => {
+      if (lh && typeof lh === 'object') {
+        if (lh.orgName) setOrgName(lh.orgName);
+        if (lh.iaUnit) setIaUnit(lh.iaUnit);
+        if (lh.address) setAddress(lh.address);
+        if (lh.contactLine) setContactLine(lh.contactLine);
+        if (lh.defaultCc) setDefaultCc(lh.defaultCc);
+      }
+    });
+    fetchMasterData<typeof DEFAULT_DOC_SIGNATORIES>('doc_signatories', DEFAULT_DOC_SIGNATORIES).then((sigs) => {
+      if (Array.isArray(sigs) && sigs.length > 0) {
+        setDocSignatories(sigs);
+      }
+    });
+    fetchMasterData<EditableSizingRow[]>('sizing_config_rows', DEFAULT_SIZING).then((rows) => {
+      if (Array.isArray(rows) && rows.length > 0) {
+        setSizingRows(rows);
+      }
+    });
+    fetchMasterData<{ high: string; medium: string; low: string }>('default_size_by_risk', {
+      high: 'Complex',
+      medium: 'Medium',
+      low: 'Simple',
+    }).then((defaults) => {
+      if (defaults && typeof defaults === 'object' && defaults.high) {
+        setDefaultSizeByRisk(defaults);
+      }
+    });
+    fetchMasterData<SecurityPolicy>('bssc_security_policy', DEFAULT_SECURITY_POLICY).then((savedSec) => {
+      if (savedSec && typeof savedSec === 'object' && typeof savedSec.passwordMinLengthRegular === 'number') {
+        setSecPolicy(savedSec);
+        setSecPolicyDraft(savedSec);
+        try {
+          localStorage.setItem('bssc_security_policy', JSON.stringify(savedSec));
+        } catch {
+          // ignore
+        }
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    setDivisionAssignmentsDraft(auditorDivisionAssignments);
+  }, [auditorDivisionAssignments]);
 
   const [selectedTemplateDoc, setSelectedTemplateDoc] = useState(
     'Notification letter to management'
   );
-  const [previewTemplate, setPreviewTemplate] = useState<string | null>(null);
-  const [sampleRecordCount, setSampleRecordCount] = useState(170);
-
-  const documentTemplates = [
-    {
-      document: 'Notification letter to management',
-      templateName: 'Standard notification letter',
-      lastUpdated: '—',
-    },
-    {
-      document: 'Audit team assignment memo',
-      templateName: 'Standard team assignment memo',
-      lastUpdated: '—',
-    },
-    {
-      document: 'Audit timeline & work schedule',
-      templateName: 'Standard timeline & work schedule',
-      lastUpdated: '—',
-    },
-    {
-      document: 'Document request list',
-      templateName: 'Standard document request list',
-      lastUpdated: '—',
-    },
-    {
-      document: 'Internal audit report',
-      templateName: 'Standard internal audit report',
-      lastUpdated: '—',
-    },
-    {
-      document: 'Annual Internal Audit Plan memo',
-      templateName: 'Standard annual plan memo',
-      lastUpdated: '—',
-    },
-  ];
+  const [previewTemplate, setPreviewTemplate] = useState<DocumentTemplateRecord | null>(null);
+  const [editingTemplate, setEditingTemplate] = useState<DocumentTemplateRecord | null>(null);
+  const [numberingDraft, setNumberingDraft] = useState<NumberingConfig>(DEFAULT_NUMBERING_CONFIG);
+  const [documentTemplates, setDocumentTemplates] = useState<DocumentTemplateRecord[]>(DEFAULT_DOCUMENT_TEMPLATES);
 
   const notify = (msg: string) => {
     setSavedNotice(msg);
@@ -1366,6 +1493,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={() => {
+              void saveMasterData('sizing_config_rows', sizingRows);
+              void saveMasterData('default_size_by_risk', defaultSizeByRisk);
               if (onSaveSizing) {
                 const configs: SizingConfig[] = sizingRows.map((r) => ({
                   id: r.id,
@@ -1389,13 +1518,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={() => {
+              const resetDefaults = { high: 'Complex', medium: 'Medium', low: 'Simple' };
               setSizingRows(DEFAULT_SIZING);
-              setDefaultSizeByRisk({
-                high: 'Medium',
-                medium: 'Simple',
-                low: 'Simple',
-              });
-              notify('Engagement sizing restored to defaults.');
+              setDefaultSizeByRisk(resetDefaults);
+              void saveMasterData('sizing_config_rows', DEFAULT_SIZING);
+              void saveMasterData('default_size_by_risk', resetDefaults);
+              notify('Engagement sizing restored to defaults and saved.');
             }}
             className="text-xs font-semibold text-slate-800 dark:text-purple-100 hover:text-slate-950 cursor-pointer"
           >
@@ -1519,7 +1647,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="mt-4">
           <button
             type="button"
-            onClick={() => notify('Letterhead & default document signatories saved.')}
+            onClick={() => {
+              void saveMasterData('letterhead_config', {
+                orgName,
+                iaUnit,
+                address,
+                contactLine,
+                defaultCc,
+              });
+              void saveMasterData('doc_signatories', docSignatories);
+              notify('Letterhead & default document signatories saved to database.');
+            }}
             className="px-4 py-2.5 bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold rounded-md transition-colors cursor-pointer"
           >
             Save letterhead &amp; signatories
@@ -1527,15 +1665,155 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </div>
 
-      {/* Card 4: Document templates */}
+      {/* Card 3b: Reference Numbering System (SS-01) */}
+      <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h2 className="text-[18px] font-bold text-slate-900 dark:text-purple-50 tracking-tight">
+              Reference numbering system
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-1">
+              Configure prefixes, separators, year inclusion, and zero-padding digits for all system-generated reference IDs.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setNumberingDraft(DEFAULT_NUMBERING_CONFIG);
+                setNumberingConfig(DEFAULT_NUMBERING_CONFIG);
+                saveMasterData('numbering_config', DEFAULT_NUMBERING_CONFIG);
+                notify('Reference numbering rules restored to defaults.');
+              }}
+              className="px-3 py-1.5 bg-white/80 dark:bg-white/10 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs font-semibold text-slate-700 dark:text-purple-200 cursor-pointer"
+            >
+              Reset defaults
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setNumberingConfig(numberingDraft);
+                saveMasterData('numbering_config', numberingDraft);
+                notify('Reference numbering rules saved and applied system-wide.');
+              }}
+              className="px-4 py-1.5 bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold rounded-md cursor-pointer"
+            >
+              Save numbering rules
+            </button>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-slate-200/85 dark:border-purple-300/15 text-[11px] font-semibold text-slate-500 dark:text-purple-300/75 uppercase tracking-wider">
+                <th className="py-2 pr-3">RECORD TYPE</th>
+                <th className="py-2 px-3">PREFIX</th>
+                <th className="py-2 px-3">SEPARATOR</th>
+                <th className="py-2 px-3">INCLUDE YEAR</th>
+                <th className="py-2 px-3">DIGITS</th>
+                <th className="py-2 pl-3">LIVE PREVIEW</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200/70 dark:divide-purple-300/10">
+              {([
+                { key: 'audit', label: 'Audit Engagement' },
+                { key: 'workingNote', label: 'Working Note' },
+                { key: 'finding', label: 'Audit Finding' },
+                { key: 'issue', label: 'Audit Issue' },
+                { key: 'report', label: 'Audit Report' },
+              ] as const).map(({ key, label }) => {
+                const rule: NumberingSchemeRule = numberingDraft[key];
+                const prefix = (rule.prefix || 'ID').trim().toUpperCase();
+                const sep = rule.separator ?? '-';
+                const digits = Math.max(2, Math.min(6, Number(rule.digits) || 3));
+                const seqPart = '1'.padStart(digits, '0');
+                const yearPart = rule.includeYear ? `${sep}2026` : '';
+                const preview = key === 'report' ? `${prefix}${yearPart}${sep}${seqPart}-RPT` : `${prefix}${yearPart}${sep}${seqPart}`;
+                return (
+                  <tr key={key}>
+                    <td className="py-2.5 pr-3 font-semibold text-slate-900 dark:text-purple-50">{label}</td>
+                    <td className="py-2.5 px-3">
+                      <input
+                        type="text"
+                        maxLength={6}
+                        value={rule.prefix}
+                        onChange={(e) =>
+                          setNumberingDraft((prev) => ({
+                            ...prev,
+                            [key]: { ...prev[key], prefix: e.target.value.toUpperCase() },
+                          }))
+                        }
+                        className="w-20 px-2 py-1 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 font-mono-tabular uppercase"
+                      />
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <select
+                        aria-label={`${label} separator`}
+                        value={rule.separator}
+                        onChange={(e) =>
+                          setNumberingDraft((prev) => ({
+                            ...prev,
+                            [key]: { ...prev[key], separator: e.target.value },
+                          }))
+                        }
+                        className="px-2 py-1 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 font-mono-tabular"
+                      >
+                        <option value="-">-</option>
+                        <option value="/">/</option>
+                        <option value="_">_</option>
+                      </select>
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={rule.includeYear}
+                          onChange={(e) =>
+                            setNumberingDraft((prev) => ({
+                              ...prev,
+                              [key]: { ...prev[key], includeYear: e.target.checked },
+                            }))
+                          }
+                        />
+                        <span>{rule.includeYear ? 'Yes' : 'No'}</span>
+                      </label>
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <input
+                        type="number"
+                        min={2}
+                        max={6}
+                        value={rule.digits}
+                        onChange={(e) =>
+                          setNumberingDraft((prev) => ({
+                            ...prev,
+                            [key]: { ...prev[key], digits: Math.max(2, Math.min(6, Number(e.target.value) || 3)) },
+                          }))
+                        }
+                        className="w-16 px-2 py-1 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90 font-mono-tabular"
+                      />
+                    </td>
+                    <td className="py-2.5 pl-3 font-mono-tabular font-bold text-[#492785] dark:text-purple-200">
+                      {preview}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Card 4: Document templates & customizable form sections (SS-02) */}
       <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <h2 className="text-[18px] font-bold text-slate-900 dark:text-purple-50 tracking-tight">
-              Document templates
+              Document templates &amp; customizable form sections
             </h2>
             <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-1">
-              The wording used for each generated document. Engagements use the default template until an auditor edits their copy.
+              Customize template wording, headers, and structured sections used across engagement memos, PBC requests, and audit reports.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -1544,17 +1822,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onChange={(e) => setSelectedTemplateDoc(e.target.value)}
               className="px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs font-medium text-slate-900 dark:text-purple-50"
             >
-              {documentTemplates.map((dt) => (
-                <option key={dt.document} value={dt.document}>
-                  {dt.document}
+              {Array.from(new Set(documentTemplates.map((dt) => dt.document))).map((docName) => (
+                <option key={docName} value={docName}>
+                  {docName}
                 </option>
               ))}
             </select>
             <button
               type="button"
-              onClick={() =>
-                notify(`Created new custom template draft for "${selectedTemplateDoc}".`)
-              }
+              onClick={() => {
+                setEditingTemplate({
+                  id: `tpl-${Date.now()}`,
+                  document: selectedTemplateDoc,
+                  templateName: `Custom ${selectedTemplateDoc}`,
+                  headerText: `${orgName} — ${selectedTemplateDoc}`,
+                  isCustom: true,
+                  lastUpdated: formatAuditDate(),
+                  sections: [
+                    { id: `sec-${Date.now()}-1`, title: 'Purpose & Scope', defaultBody: 'Enter standard guidance for this section.' },
+                  ],
+                });
+              }}
               className="px-3.5 py-2 bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap"
             >
               New template
@@ -1567,38 +1855,60 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <thead>
               <tr className="border-b border-slate-200/85 dark:border-purple-300/15 text-[11px] font-semibold text-slate-500 dark:text-purple-300/75 uppercase tracking-wider">
                 <th className="py-2.5 pr-4">DOCUMENT</th>
-                <th className="py-2.5 px-4">TEMPLATE</th>
+                <th className="py-2.5 px-4">TEMPLATE &amp; SECTIONS</th>
                 <th className="py-2.5 px-4">LAST UPDATED</th>
-                <th className="py-2.5 pl-4 text-right" />
+                <th className="py-2.5 pl-4 text-right">ACTIONS</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/70 dark:divide-purple-300/10 text-[13px]">
               {documentTemplates.map((dt) => (
-                <tr key={dt.document}>
+                <tr key={dt.id}>
                   <td className="py-3.5 pr-4 font-bold text-slate-900 dark:text-purple-50">
                     {dt.document}
                   </td>
                   <td className="py-3.5 px-4">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-bold text-slate-900 dark:text-purple-50">
                         {dt.templateName}
                       </span>
-                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#DCEFE2] text-[#1E6339]">
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#1E6339]" />
-                        Default
+                      <span className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold ${dt.isCustom ? 'bg-[#E4DDF8] text-[#492785]' : 'bg-[#DCEFE2] text-[#1E6339]'}`}>
+                        {dt.isCustom ? 'Custom' : 'Default'}
                       </span>
                     </div>
-                    <div className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">Built in</div>
+                    <div className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
+                      {dt.sections.length} section{dt.sections.length === 1 ? '' : 's'}: {dt.sections.map((s) => s.title).join(' · ')}
+                    </div>
                   </td>
-                  <td className="py-3.5 px-4 text-slate-700 dark:text-purple-200">{dt.lastUpdated}</td>
-                  <td className="py-3.5 pl-4 text-right">
+                  <td className="py-3.5 px-4 text-slate-700 dark:text-purple-200 font-mono-tabular">{dt.lastUpdated}</td>
+                  <td className="py-3.5 pl-4 text-right whitespace-nowrap space-x-1.5">
                     <button
                       type="button"
-                      onClick={() => setPreviewTemplate(dt.document)}
-                      className="px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-purple-50/70 dark:hover:bg-white/10 text-slate-800 dark:text-purple-100 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs font-semibold cursor-pointer"
+                      onClick={() => setPreviewTemplate(dt)}
+                      className="px-2.5 py-1 bg-white/75 dark:bg-[#1B1330]/75 hover:bg-purple-50/70 text-slate-800 dark:text-purple-100 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs font-semibold cursor-pointer"
                     >
-                      View / copy
+                      Preview
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingTemplate({ ...dt, sections: dt.sections.map((s) => ({ ...s })) })}
+                      className="px-2.5 py-1 bg-[#492785] hover:bg-[#3b1f6b] text-white rounded-md text-xs font-semibold cursor-pointer"
+                    >
+                      Edit sections
+                    </button>
+                    {dt.isCustom && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = documentTemplates.filter((item) => item.id !== dt.id);
+                          setDocumentTemplates(next);
+                          saveMasterData('document_templates_config', next);
+                          notify(`Removed custom template "${dt.templateName}".`);
+                        }}
+                        className="px-2 py-1 border border-rose-300 text-rose-700 rounded-md text-xs font-semibold cursor-pointer"
+                      >
+                        Delete
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -1611,25 +1921,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {settingsTab === 'security' && (
       <>
-      {/* Card 5: Sample data */}
+      {/* Card 5: Workspace Data Footprint */}
       <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
         <h2 className="text-[18px] font-bold text-slate-900 dark:text-purple-50 tracking-tight">
-          Sample data
+          Live workspace data
         </h2>
         <div className="mt-4 pt-4 border-t border-slate-200/80 dark:border-purple-300/15 flex flex-wrap items-center justify-between gap-4">
-          <p className="text-xs text-slate-600 dark:text-purple-200/80">
-            {sampleRecordCount} sample records are loaded. Removing them leaves your own records untouched.
+          <p className="text-xs text-slate-600 dark:text-purple-200/80 tabular-nums">
+            <strong>{liveRecordCount.toLocaleString()}</strong> persisted audit records (Universe entities, Engagements, Issues, and User Profiles) are currently stored in Supabase.
           </p>
-          <button
-            type="button"
-            onClick={() => {
-              setSampleRecordCount(0);
-              notify('Sample demonstration records marked for removal.');
-            }}
-            className="px-3.5 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:bg-rose-50 text-[#B93829] border border-[#E39B93] rounded-md text-xs font-semibold transition-colors cursor-pointer"
-          >
-            Remove sample data
-          </button>
         </div>
       </div>
 
@@ -1824,12 +2124,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             onClick={() => {
               setSecPolicy(secPolicyDraft);
               setSecPolicySaved(true);
+              void saveMasterData('bssc_security_policy', secPolicyDraft);
               try {
                 localStorage.setItem('bssc_security_policy', JSON.stringify(secPolicyDraft));
               } catch {
                 // ignore
               }
-              notify('BSSC V3 security policy saved and applied.');
+              notify('BSSC V3 security policy saved and persisted to database.');
               setTimeout(() => setSecPolicySaved(false), 4000);
             }}
             className="px-4 py-2.5 bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold rounded-md transition-colors cursor-pointer"
@@ -1841,6 +2142,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             onClick={() => {
               setSecPolicyDraft(DEFAULT_SECURITY_POLICY);
               setSecPolicy(DEFAULT_SECURITY_POLICY);
+              void saveMasterData('bssc_security_policy', DEFAULT_SECURITY_POLICY);
               try {
                 localStorage.removeItem('bssc_security_policy');
               } catch {
@@ -1941,18 +2243,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {previewTemplate && (
         <ModalPortal>
         <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 z-[70]">
-          <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-lg w-full p-5 text-xs space-y-3">
+          <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-lg w-full p-5 text-xs space-y-3 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900 dark:text-purple-50">
-                {previewTemplate} — Standard Template
+                {previewTemplate.document} — {previewTemplate.templateName}
               </h3>
               <span className="px-2 py-0.5 rounded-full bg-[#DCEFE2] text-[#1E6339] font-semibold">
-                Built in · Default
+                {previewTemplate.isCustom ? 'Custom' : 'Default'}
               </span>
             </div>
-            <div className="p-3.5 bg-white/55 dark:bg-white/[0.04] rounded border border-slate-200/85 dark:border-purple-300/15 font-mono text-[11.5px] text-slate-700 dark:text-purple-200 space-y-1.5">
+            <div className="p-3.5 bg-white/55 dark:bg-white/[0.04] rounded border border-slate-200/85 dark:border-purple-300/15 font-mono text-[11.5px] text-slate-700 dark:text-purple-200 space-y-2">
               <div>
-                <strong>HEADER:</strong> {orgName} · {iaUnit}
+                <strong>HEADER:</strong> {orgName} · {iaUnit} — {previewTemplate.headerText}
               </div>
               <div>
                 <strong>ADDRESS:</strong> {address}
@@ -1960,8 +2262,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div>
                 <strong>CC:</strong> {defaultCc}
               </div>
-              <div className="pt-2 border-t border-slate-200/85 dark:border-purple-300/15">
-                Please be informed that Internal Audit will conduct the scheduled engagement in accordance with the approved Annual Internal Audit Plan.
+              <div className="pt-2 border-t border-slate-200/85 dark:border-purple-300/15 space-y-2 font-sans">
+                {previewTemplate.sections.map((sec, idx) => (
+                  <div key={sec.id}>
+                    <div className="font-bold text-slate-900 dark:text-purple-50">
+                      {idx + 1}. {sec.title}
+                    </div>
+                    <div className="text-slate-600 dark:text-purple-200">{sec.defaultBody}</div>
+                  </div>
+                ))}
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-2">
@@ -1975,12 +2284,218 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  const duplicated: DocumentTemplateRecord = {
+                    ...previewTemplate,
+                    id: `tpl-${Date.now()}`,
+                    templateName: `${previewTemplate.templateName} (Copy)`,
+                    isCustom: true,
+                    lastUpdated: formatAuditDate(),
+                    sections: previewTemplate.sections.map((s) => ({ ...s, id: `sec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` })),
+                  };
                   setPreviewTemplate(null);
-                  notify(`Copied "${previewTemplate}" into a new editable template.`);
+                  setEditingTemplate(duplicated);
                 }}
                 className="px-4 py-1.5 bg-[#492785] text-white rounded-md font-semibold cursor-pointer"
               >
                 Duplicate &amp; edit
+              </button>
+            </div>
+          </div>
+        </div>
+        </ModalPortal>
+      )}
+
+      {/* Modal: Template & Customizable Form Section Editor (SS-02) */}
+      {editingTemplate && (
+        <ModalPortal>
+        <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 z-[70]">
+          <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-2xl w-full p-5 text-xs space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-purple-50">
+                  Edit Document Template &amp; Form Sections
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-purple-300/75">
+                  Add, reorder, or customize sections included in generated documents.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingTemplate(null)}
+                className="px-2.5 py-1 border border-slate-300/90 rounded font-semibold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">Document Type</label>
+                <input
+                  type="text"
+                  value={editingTemplate.document}
+                  onChange={(e) => setEditingTemplate((prev) => prev ? { ...prev, document: e.target.value } : prev)}
+                  className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Template Name</label>
+                <input
+                  type="text"
+                  value={editingTemplate.templateName}
+                  onChange={(e) => setEditingTemplate((prev) => prev ? { ...prev, templateName: e.target.value } : prev)}
+                  className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-semibold mb-1">Header Title</label>
+                <input
+                  type="text"
+                  value={editingTemplate.headerText}
+                  onChange={(e) => setEditingTemplate((prev) => prev ? { ...prev, headerText: e.target.value } : prev)}
+                  className="w-full px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-slate-900 dark:text-purple-50 uppercase tracking-wider">
+                  Customizable Sections ({editingTemplate.sections.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditingTemplate((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            sections: [
+                              ...prev.sections,
+                              {
+                                id: `sec-${Date.now()}`,
+                                title: `Section ${prev.sections.length + 1}`,
+                                defaultBody: '',
+                              },
+                            ],
+                          }
+                        : prev
+                    )
+                  }
+                  className="px-2.5 py-1 bg-[#492785] text-white rounded font-semibold cursor-pointer"
+                >
+                  + Add section
+                </button>
+              </div>
+              {editingTemplate.sections.map((sec, idx) => (
+                <div key={sec.id} className="p-2.5 rounded border border-slate-200/80 dark:border-purple-300/15 bg-white/70 dark:bg-white/[0.03] space-y-1.5">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono-tabular font-bold text-slate-400">{idx + 1}.</span>
+                    <input
+                      type="text"
+                      value={sec.title}
+                      onChange={(e) =>
+                        setEditingTemplate((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                sections: prev.sections.map((s) => (s.id === sec.id ? { ...s, title: e.target.value } : s)),
+                              }
+                            : prev
+                        )
+                      }
+                      placeholder="Section title..."
+                      className="flex-1 px-2 py-1 border border-slate-300/90 rounded bg-white/90 dark:bg-[#24193E]/90 font-semibold"
+                    />
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() =>
+                        setEditingTemplate((prev) => {
+                          if (!prev || idx === 0) return prev;
+                          const copy = [...prev.sections];
+                          [copy[idx - 1], copy[idx]] = [copy[idx], copy[idx - 1]];
+                          return { ...prev, sections: copy };
+                        })
+                      }
+                      className="px-1.5 py-0.5 border border-slate-300/90 rounded disabled:opacity-35 cursor-pointer"
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === editingTemplate.sections.length - 1}
+                      onClick={() =>
+                        setEditingTemplate((prev) => {
+                          if (!prev || idx === prev.sections.length - 1) return prev;
+                          const copy = [...prev.sections];
+                          [copy[idx], copy[idx + 1]] = [copy[idx + 1], copy[idx]];
+                          return { ...prev, sections: copy };
+                        })
+                      }
+                      className="px-1.5 py-0.5 border border-slate-300/90 rounded disabled:opacity-35 cursor-pointer"
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingTemplate((prev) =>
+                          prev ? { ...prev, sections: prev.sections.filter((s) => s.id !== sec.id) } : prev
+                        )
+                      }
+                      className="px-1.5 py-0.5 text-rose-600 font-bold cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={sec.defaultBody}
+                    onChange={(e) =>
+                      setEditingTemplate((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              sections: prev.sections.map((s) => (s.id === sec.id ? { ...s, defaultBody: e.target.value } : s)),
+                            }
+                          : prev
+                      )
+                    }
+                    placeholder="Default section wording or prompt..."
+                    className="w-full px-2 py-1 border border-slate-300/90 rounded bg-white/90 dark:bg-[#24193E]/90"
+                  />
+                </div>
+              ))}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200/70 dark:border-purple-300/15">
+              <button
+                type="button"
+                onClick={() => setEditingTemplate(null)}
+                className="px-3.5 py-1.5 border border-slate-300/90 rounded font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const updatedRecord: DocumentTemplateRecord = {
+                    ...editingTemplate,
+                    lastUpdated: formatAuditDate(),
+                  };
+                  const exists = documentTemplates.some((t) => t.id === updatedRecord.id);
+                  const next = exists
+                    ? documentTemplates.map((t) => (t.id === updatedRecord.id ? updatedRecord : t))
+                    : [...documentTemplates, updatedRecord];
+                  setDocumentTemplates(next);
+                  saveMasterData('document_templates_config', next);
+                  setEditingTemplate(null);
+                  notify(`Saved template "${updatedRecord.templateName}" with ${updatedRecord.sections.length} section(s).`);
+                }}
+                className="px-4 py-1.5 bg-[#492785] hover:bg-[#3b1f6b] text-white rounded font-semibold cursor-pointer"
+              >
+                Save template &amp; sections
               </button>
             </div>
           </div>

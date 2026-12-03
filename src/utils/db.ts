@@ -41,30 +41,68 @@ const CUSTOM_DIVISION_MAP_KEY = 'custom_audit_division_assignments';
 const ENGAGEMENT_WORKFLOW_EXTRAS_KEY = 'engagement_workflow_extras';
 const WORKING_NOTE_WORKFLOW_EXTRAS_KEY = 'working_note_workflow_extras';
 const ISSUE_WORKFLOW_EXTRAS_KEY = 'issue_workflow_extras';
+const UNIVERSE_WORKFLOW_EXTRAS_KEY = 'universe_workflow_extras';
+const FINDING_WORKFLOW_EXTRAS_KEY = 'finding_workflow_extras';
+const USER_PROFILE_EXTRAS_KEY = 'user_profile_extras';
+
+interface UserProfileExtras {
+  email?: string;
+  avatarUrl?: string;
+  scope?: string;
+  phone?: string;
+  bio?: string;
+}
 
 interface EngagementWorkflowExtras {
   complexity?: AuditEngagement['complexity'];
   cycleOf?: AuditEngagement['cycleOf'];
   teamMembers?: AuditEngagement['teamMembers'];
+  teamSections?: AuditEngagement['teamSections'];
   workflowMilestones?: AuditEngagement['workflowMilestones'];
   preFieldworkDocs?: AuditEngagement['preFieldworkDocs'];
   documentRequests?: AuditEngagement['documentRequests'];
   auditeeContacts?: AuditEngagement['auditeeContacts'];
   rescheduleHistory?: AuditEngagement['rescheduleHistory'];
+  revisionRequests?: AuditEngagement['revisionRequests'];
+  baselineSnapshot?: AuditEngagement['baselineSnapshot'];
   reportWorkflow?: AuditEngagement['reportWorkflow'];
 }
 
 interface WorkingNoteWorkflowExtras {
   status?: WorkingNote['status'];
+  testObjective?: string;
+  scope?: string;
+  sampling?: string;
+  dataSource?: string;
+  policyReference?: string;
+  auditeeComments?: string;
   shared?: boolean;
   sharedAt?: string;
   sharedBy?: string;
   versions?: WorkingNote['versions'];
   comments?: WorkingNote['comments'];
+  attachments?: WorkingNote['attachments'];
+}
+
+interface FindingWorkflowExtras {
+  isRecurring?: boolean;
+  priorFindingRef?: string;
+  actionPlan?: string;
+  actionPlans?: AuditFinding['actionPlans'];
+}
+
+interface UniverseWorkflowExtras {
+  riskCriteria?: UniverseEntity['riskCriteria'];
+  overridingFactor?: string;
+  attachments?: UniverseEntity['attachments'];
 }
 
 interface IssueWorkflowExtras {
   status?: IssueRegisterItem['status'];
+  basisOfClosure?: string;
+  justification?: string;
+  mitigatingControls?: string;
+  marApprover?: string;
   progress?: number;
   monitor?: string;
   approver?: string;
@@ -108,11 +146,14 @@ async function saveEngagementWorkflowExtras(eng: AuditEngagement): Promise<void>
       ...(eng.complexity ? { complexity: eng.complexity } : {}),
       ...(eng.cycleOf ? { cycleOf: eng.cycleOf } : {}),
       ...(eng.teamMembers ? { teamMembers: eng.teamMembers } : {}),
+      ...(eng.teamSections ? { teamSections: eng.teamSections } : {}),
       ...(eng.workflowMilestones ? { workflowMilestones: eng.workflowMilestones } : {}),
       ...(eng.preFieldworkDocs ? { preFieldworkDocs: eng.preFieldworkDocs } : {}),
       ...(eng.documentRequests ? { documentRequests: eng.documentRequests } : {}),
       ...(eng.auditeeContacts ? { auditeeContacts: eng.auditeeContacts } : {}),
       ...(eng.rescheduleHistory ? { rescheduleHistory: eng.rescheduleHistory } : {}),
+      ...(eng.revisionRequests ? { revisionRequests: eng.revisionRequests } : {}),
+      ...(eng.baselineSnapshot ? { baselineSnapshot: eng.baselineSnapshot } : {}),
       ...(eng.reportWorkflow ? { reportWorkflow: eng.reportWorkflow } : {}),
     },
   };
@@ -128,14 +169,54 @@ async function saveWorkingNoteWorkflowExtras(note: WorkingNote): Promise<void> {
     ...existing,
     [note.id]: {
       status: note.status,
+      ...(note.testObjective !== undefined ? { testObjective: note.testObjective } : {}),
+      ...(note.scope !== undefined ? { scope: note.scope } : {}),
+      ...(note.sampling !== undefined ? { sampling: note.sampling } : {}),
+      ...(note.dataSource !== undefined ? { dataSource: note.dataSource } : {}),
+      ...(note.policyReference !== undefined ? { policyReference: note.policyReference } : {}),
+      ...(note.auditeeComments !== undefined ? { auditeeComments: note.auditeeComments } : {}),
       ...(note.shared !== undefined ? { shared: note.shared } : {}),
       ...(note.sharedAt ? { sharedAt: note.sharedAt } : {}),
       ...(note.sharedBy ? { sharedBy: note.sharedBy } : {}),
       ...(note.versions ? { versions: note.versions } : {}),
       ...(note.comments ? { comments: note.comments } : {}),
+      ...(note.attachments ? { attachments: note.attachments } : {}),
     },
   };
   await saveMasterData(WORKING_NOTE_WORKFLOW_EXTRAS_KEY, next);
+}
+
+async function saveFindingWorkflowExtras(finding: AuditFinding): Promise<void> {
+  const existing = await fetchMasterData<Record<string, FindingWorkflowExtras>>(
+    FINDING_WORKFLOW_EXTRAS_KEY,
+    {}
+  );
+  const next: Record<string, FindingWorkflowExtras> = {
+    ...existing,
+    [finding.id]: {
+      ...(finding.isRecurring !== undefined ? { isRecurring: finding.isRecurring } : {}),
+      ...(finding.priorFindingRef !== undefined ? { priorFindingRef: finding.priorFindingRef } : {}),
+      ...(finding.actionPlan !== undefined ? { actionPlan: finding.actionPlan } : {}),
+      ...(finding.actionPlans ? { actionPlans: finding.actionPlans } : {}),
+    },
+  };
+  await saveMasterData(FINDING_WORKFLOW_EXTRAS_KEY, next);
+}
+
+async function saveUniverseWorkflowExtras(entity: UniverseEntity): Promise<void> {
+  const existing = await fetchMasterData<Record<string, UniverseWorkflowExtras>>(
+    UNIVERSE_WORKFLOW_EXTRAS_KEY,
+    {}
+  );
+  const next: Record<string, UniverseWorkflowExtras> = {
+    ...existing,
+    [entity.id]: {
+      ...(entity.riskCriteria ? { riskCriteria: entity.riskCriteria } : {}),
+      ...(entity.overridingFactor !== undefined ? { overridingFactor: entity.overridingFactor } : {}),
+      ...(entity.attachments ? { attachments: entity.attachments } : {}),
+    },
+  };
+  await saveMasterData(UNIVERSE_WORKFLOW_EXTRAS_KEY, next);
 }
 
 async function saveIssueWorkflowExtras(issue: IssueRegisterItem): Promise<void> {
@@ -147,6 +228,10 @@ async function saveIssueWorkflowExtras(issue: IssueRegisterItem): Promise<void> 
     ...existing,
     [issue.id]: {
       status: issue.status,
+      ...(issue.basisOfClosure !== undefined ? { basisOfClosure: issue.basisOfClosure } : {}),
+      ...(issue.justification !== undefined ? { justification: issue.justification } : {}),
+      ...(issue.mitigatingControls !== undefined ? { mitigatingControls: issue.mitigatingControls } : {}),
+      ...(issue.marApprover !== undefined ? { marApprover: issue.marApprover } : {}),
       ...(issue.progress !== undefined ? { progress: issue.progress } : {}),
       ...(issue.monitor ? { monitor: issue.monitor } : {}),
       ...(issue.approver ? { approver: issue.approver } : {}),
@@ -399,7 +484,7 @@ function rowToUserProfile(row: any): UserProfile {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export async function fetchEngagements(): Promise<AuditEngagement[]> {
-  const [engRes, wnRes, fndRes, taRes, fileRes, logRes, customDivisions, engExtrasMap, wnExtrasMap] =
+  const [engRes, wnRes, fndRes, taRes, fileRes, logRes, customDivisions, engExtrasMap, wnExtrasMap, fndExtrasMap] =
     await Promise.all([
       supabase.from('engagements').select('*').order('ref'),
       supabase.from('working_notes').select('*').order('created_at'),
@@ -410,6 +495,7 @@ export async function fetchEngagements(): Promise<AuditEngagement[]> {
       fetchMasterData<Record<string, string>>(CUSTOM_DIVISION_MAP_KEY, {}),
       fetchMasterData<Record<string, EngagementWorkflowExtras>>(ENGAGEMENT_WORKFLOW_EXTRAS_KEY, {}),
       fetchMasterData<Record<string, WorkingNoteWorkflowExtras>>(WORKING_NOTE_WORKFLOW_EXTRAS_KEY, {}),
+      fetchMasterData<Record<string, FindingWorkflowExtras>>(FINDING_WORKFLOW_EXTRAS_KEY, {}),
     ]);
 
   if (engRes.error) { console.error('fetchEngagements:', engRes.error.message); return []; }
@@ -435,7 +521,13 @@ export async function fetchEngagements(): Promise<AuditEngagement[]> {
               }
             : base;
         }),
-      findings: (fndRes.data ?? []).filter((r) => r.engagement_id === id).map(rowToFinding),
+      findings: (fndRes.data ?? [])
+        .filter((r) => r.engagement_id === id)
+        .map((r) => {
+          const base = rowToFinding(r);
+          const fndExtra = fndExtrasMap[base.id];
+          return fndExtra ? { ...base, ...fndExtra } : base;
+        }),
       timelineActivities: (taRes.data ?? []).filter((r) => r.engagement_id === id).map(rowToTimeline),
       files: (fileRes.data ?? []).filter((r) => r.engagement_id === id).map(rowToFile),
       activityLog: (logRes.data ?? []).filter((r) => r.engagement_id === id).map(rowToActivityLog),
@@ -616,6 +708,7 @@ export async function upsertFinding(engagementId: string, finding: AuditFinding)
     modified_by: actor,
     modified_at: modifiedAt,
   });
+  await saveFindingWorkflowExtras(finding);
   if (error) {
     console.error('upsertFinding:', error.message);
     return error.message;
@@ -707,10 +800,13 @@ export async function upsertIssue(issue: IssueRegisterItem): Promise<string | nu
     issue.status === 'For auditee head approval' ||
     issue.status === 'For auditor review' ||
     issue.status === 'For engagement lead approval' ||
-    issue.status === 'For independent review'
+    issue.status === 'For independent review' ||
+    issue.status === 'For MAR approval'
       ? 'For validation'
       : issue.status === 'Returned by auditor' || issue.status === 'Rejected by engagement lead'
       ? 'In progress'
+      : issue.status === 'Closed (MAR)'
+      ? 'Closed'
       : issue.status;
   const { error } = await supabase.from('issues_register').upsert({
     id: issue.id,
@@ -749,9 +845,10 @@ export async function upsertIssue(issue: IssueRegisterItem): Promise<string | nu
 // ─────────────────────────────────────────────────────────────────────────────
 
 export async function fetchUniverse(): Promise<UniverseEntity[]> {
-  const [{ data, error }, customDivisions] = await Promise.all([
+  const [{ data, error }, customDivisions, universeExtrasMap] = await Promise.all([
     supabase.from('universe_entities').select('*').order('code'),
     fetchMasterData<Record<string, string>>(CUSTOM_DIVISION_MAP_KEY, {}),
+    fetchMasterData<Record<string, UniverseWorkflowExtras>>(UNIVERSE_WORKFLOW_EXTRAS_KEY, {}),
   ]);
   if (error) { console.error('fetchUniverse:', error.message); return []; }
   const seenCodes = new Set<string>();
@@ -762,11 +859,13 @@ export async function fetchUniverse(): Promise<UniverseEntity[]> {
       code = formatIdentifier('AU', nextSeq++);
     }
     seenCodes.add(code.toUpperCase());
-    return rowToUniverse({
+    const base = rowToUniverse({
       ...row,
       audit_division_id: row.audit_division_id ?? customDivisions[`universe:${row.id}`] ?? null,
       code,
     });
+    const extras = universeExtrasMap[base.id];
+    return extras ? { ...base, ...extras } : base;
   });
 }
 
@@ -804,6 +903,7 @@ export async function upsertUniverseEntity(entity: UniverseEntity): Promise<stri
       return retryErr.message;
     }
     await saveCustomDivisionAssignment('universe', entity.id, entity.auditDivisionId);
+    await saveUniverseWorkflowExtras(entity);
     return null;
   }
   if (error) {
@@ -811,6 +911,7 @@ export async function upsertUniverseEntity(entity: UniverseEntity): Promise<stri
     return error.message;
   }
   await saveCustomDivisionAssignment('universe', entity.id, undefined);
+  await saveUniverseWorkflowExtras(entity);
   return null;
 }
 
@@ -856,9 +957,25 @@ export async function saveSizingConfigs(configs: SizingConfig[]): Promise<void> 
 // ─────────────────────────────────────────────────────────────────────────────
 
 export async function fetchUserProfiles(): Promise<UserProfile[]> {
-  const { data, error } = await supabase.from('user_profiles').select('*').order('employee_number');
+  const [{ data, error }, extrasMap] = await Promise.all([
+    supabase.from('user_profiles').select('*').order('employee_number'),
+    fetchMasterData<Record<string, UserProfileExtras>>(USER_PROFILE_EXTRAS_KEY, {}),
+  ]);
   if (error) { console.error('fetchUserProfiles:', error.message); return []; }
-  return (data ?? []).map(rowToUserProfile);
+  const safeExtras = extrasMap && typeof extrasMap === 'object' && !Array.isArray(extrasMap) ? extrasMap : {};
+  return (data ?? []).map((row) => {
+    const profile = rowToUserProfile(row);
+    const extras = safeExtras[profile.id];
+    if (!extras) return profile;
+    return {
+      ...profile,
+      ...(extras.email ? { email: extras.email } : {}),
+      ...(extras.avatarUrl ? { avatarUrl: extras.avatarUrl } : {}),
+      ...(extras.scope ? { scope: extras.scope } : {}),
+      ...(extras.phone ? { phone: extras.phone } : {}),
+      ...(extras.bio ? { bio: extras.bio } : {}),
+    };
+  });
 }
 
 export async function upsertUserProfile(u: UserProfile): Promise<string | null> {
@@ -894,6 +1011,23 @@ export async function upsertUserProfile(u: UserProfile): Promise<string | null> 
     console.error('upsertUserProfile:', error.message);
     return error.message;
   }
+  const existingExtras = await fetchMasterData<Record<string, UserProfileExtras>>(USER_PROFILE_EXTRAS_KEY, {});
+  const safeExtras = existingExtras && typeof existingExtras === 'object' && !Array.isArray(existingExtras) ? { ...existingExtras } : {};
+  const prevEntry = safeExtras[u.id] || {};
+  const nextEntry: UserProfileExtras = {
+    email: u.email ?? prevEntry.email,
+    avatarUrl: u.avatarUrl !== undefined ? (u.avatarUrl || undefined) : prevEntry.avatarUrl,
+    scope: u.scope !== undefined ? (u.scope || undefined) : prevEntry.scope,
+    phone: u.phone !== undefined ? (u.phone || undefined) : prevEntry.phone,
+    bio: u.bio !== undefined ? (u.bio || undefined) : prevEntry.bio,
+  };
+  if (nextEntry.email || nextEntry.avatarUrl || nextEntry.scope || nextEntry.phone || nextEntry.bio) {
+    safeExtras[u.id] = nextEntry;
+    await saveMasterData(USER_PROFILE_EXTRAS_KEY, safeExtras);
+  } else if (u.id in safeExtras) {
+    delete safeExtras[u.id];
+    await saveMasterData(USER_PROFILE_EXTRAS_KEY, safeExtras);
+  }
   return null;
 }
 
@@ -902,6 +1036,12 @@ export async function deleteUserProfile(id: string): Promise<string | null> {
   if (error) {
     console.error('deleteUserProfile:', error.message);
     return error.message;
+  }
+  const existingExtras = await fetchMasterData<Record<string, UserProfileExtras>>(USER_PROFILE_EXTRAS_KEY, {});
+  if (existingExtras && typeof existingExtras === 'object' && id in existingExtras) {
+    const nextExtras = { ...existingExtras };
+    delete nextExtras[id];
+    await saveMasterData(USER_PROFILE_EXTRAS_KEY, nextExtras);
   }
   return null;
 }

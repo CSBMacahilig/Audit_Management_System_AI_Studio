@@ -31,13 +31,13 @@ import {
   SlidersHorizontal,
   Sun,
   Upload,
+  UserCircle2,
   X,
 } from 'lucide-react';
 import { AuthSession, isSystemAdminRole } from '../utils/authStore';
 import { ThemeMode } from '../utils/theme';
 import {
   canAccessTab,
-  hasMatrixCapability,
   RolePermissionMatrixRow,
 } from '../utils/rbac';
 
@@ -65,6 +65,7 @@ interface HeaderAndLifecycleProps {
   onOpenBulkImport?: () => void;
   theme?: ThemeMode;
   onToggleTheme?: () => void;
+  pendingPasswordRequestCount?: number;
   children?: React.ReactNode;
 }
 
@@ -95,13 +96,16 @@ const ADMIN_TABS: NavItem[] = [
   { id: 'access', label: 'Access', icon: ShieldCheck },
 ];
 
-const ALL_TABS = [...WORKSPACE_TABS, ...GUIDE_TABS, ...ADMIN_TABS];
+const PROFILE_TABS: NavItem[] = [
+  { id: 'profile', label: 'Profile', icon: UserCircle2 },
+];
+
+const ALL_TABS = [...WORKSPACE_TABS, ...GUIDE_TABS, ...ADMIN_TABS, ...PROFILE_TABS];
 
 export const HeaderAndLifecycle: React.FC<HeaderAndLifecycleProps> = ({
   activeTab,
   onSelectTab,
   activeLifecycleStage,
-  activeSubTab,
   onSelectLifecycleStage,
   currentUser,
   permissionMatrix,
@@ -118,6 +122,7 @@ export const HeaderAndLifecycle: React.FC<HeaderAndLifecycleProps> = ({
   onOpenBulkImport,
   theme = 'light',
   onToggleTheme,
+  pendingPasswordRequestCount = 0,
   children,
 }) => {
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
@@ -150,37 +155,12 @@ export const HeaderAndLifecycle: React.FC<HeaderAndLifecycleProps> = ({
   const currentTabMeta = ALL_TABS.find((t) => t.id === activeTab);
 
   const getTabAccessState = (tabId: MainTabId) => {
-    const roleAccessCheck = canAccessTab(
+    return canAccessTab(
       currentUser.headerSubtitle || currentUser.roleTitle,
       tabId,
       accessActive,
       permissionMatrix
     );
-    const fieldworkCapability = activeSubTab === 'dashboard' && activeLifecycleStage === 2
-      ? 'Stage 02 Notification & Kickoff Memo'
-      : ({
-          dashboard: 'Stage 03 Working Papers — Prepare & Submit',
-          'working-notes': 'Stage 03 Working Papers — Prepare & Submit',
-          findings: 'Stage 03 Working Papers — Prepare & Submit',
-          review: 'Stage 03 Tier 1 Independent Quality Review',
-          auditee: 'Stage 04 Exit Conference & Management Responses',
-          files: 'Stage 03 Working Papers — Prepare & Submit',
-          report: 'Stage 05 Final Audit Report Issuance',
-          'audit-trail': 'Stage 03 Working Papers — Prepare & Submit',
-        } satisfies Record<EngagementSubTabId, string>)[activeSubTab];
-    const fieldworkDenied = tabId === 'fieldwork' && accessActive &&
-      !hasMatrixCapability(
-        currentUser.headerSubtitle || currentUser.roleTitle,
-        fieldworkCapability,
-        permissionMatrix
-      );
-    return fieldworkDenied
-      ? {
-          allowed: false,
-          reason: `Your role does not have permission for "${fieldworkCapability}" in the Role Permission Matrix.`,
-          requiredRole: 'A role granted this capability in the permission matrix',
-        }
-      : roleAccessCheck;
   };
 
   const renderSidebarLink = (tab: NavItem, collapsed: boolean) => {
@@ -209,14 +189,34 @@ export const HeaderAndLifecycle: React.FC<HeaderAndLifecycleProps> = ({
         }`}
       >
         <span className={`flex items-center ${collapsed ? 'justify-center' : 'gap-2.5'} min-w-0`}>
-          <Icon
-            className={`w-[18px] h-[18px] shrink-0 ${
-              isActive ? 'text-[#F7A81B]' : isRestricted ? 'text-purple-200/45' : 'text-purple-200/85'
-            }`}
-          />
+          {tab.id === 'profile' && currentUser.avatarUrl ? (
+            <img
+              src={currentUser.avatarUrl}
+              alt={currentUser.name}
+              className={`w-[18px] h-[18px] rounded-full object-cover shrink-0 ring-1 ${
+                isActive ? 'ring-[#F7A81B]' : 'ring-white/40'
+              }`}
+            />
+          ) : (
+            <Icon
+              className={`w-[18px] h-[18px] shrink-0 ${
+                isActive ? 'text-[#F7A81B]' : isRestricted ? 'text-purple-200/45' : 'text-purple-200/85'
+              }`}
+            />
+          )}
           {!collapsed && <span className="truncate">{tab.label}</span>}
         </span>
-        {!collapsed && isRestricted && <Lock className="w-3.5 h-3.5 text-purple-200/50 shrink-0" />}
+        {!collapsed && tab.id === 'profile' && isAdminAccount && pendingPasswordRequestCount > 0 ? (
+          <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-[#27104A] text-[10px] font-bold font-mono-tabular shrink-0">
+            {pendingPasswordRequestCount}
+          </span>
+        ) : !collapsed && tab.id === 'access' && isAdminAccount && pendingPasswordRequestCount > 0 ? (
+          <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-[#27104A] text-[10px] font-bold font-mono-tabular shrink-0">
+            {pendingPasswordRequestCount}
+          </span>
+        ) : (
+          !collapsed && isRestricted && <Lock className="w-3.5 h-3.5 text-purple-200/50 shrink-0" />
+        )}
       </button>
     );
   };
@@ -303,6 +303,17 @@ export const HeaderAndLifecycle: React.FC<HeaderAndLifecycleProps> = ({
           )}
           <nav aria-label="Administration navigation" className="space-y-1">
             {ADMIN_TABS.map((tab) => renderSidebarLink(tab, collapsed))}
+          </nav>
+        </div>
+
+        <div className="pt-3 border-t border-white/12 dark:border-purple-300/10">
+          {!collapsed && (
+            <div className="px-3 mb-1.5 text-[11px] font-semibold text-purple-200/65">
+              Account
+            </div>
+          )}
+          <nav aria-label="Account navigation" className="space-y-1">
+            {PROFILE_TABS.map((tab) => renderSidebarLink(tab, collapsed))}
           </nav>
         </div>
       </div>
@@ -541,10 +552,23 @@ export const HeaderAndLifecycle: React.FC<HeaderAndLifecycleProps> = ({
 
             {authSession && (
               <div className="flex items-center gap-2 pl-2 border-l border-slate-300/70 dark:border-purple-300/20">
-                <div className="flex items-center gap-2.5 px-2 py-1 rounded-xl">
-                  <div className="w-7 h-7 rounded-full bg-gradient-to-br from-[#6B3AC2] to-[#492785] flex items-center justify-center text-white text-xs font-bold select-none shrink-0 shadow-xs">
-                    {authSession.fullName.charAt(0).toUpperCase()}
-                  </div>
+                <button
+                  type="button"
+                  onClick={() => onSelectTab('profile')}
+                  title="Open Profile & Password Settings"
+                  className="flex items-center gap-2.5 px-2 py-1 rounded-xl hover:bg-purple-50/70 dark:hover:bg-white/10 transition-colors cursor-pointer text-left"
+                >
+                  {currentUser.avatarUrl ? (
+                    <img
+                      src={currentUser.avatarUrl}
+                      alt={authSession.fullName}
+                      className="w-7 h-7 rounded-full object-cover shrink-0 shadow-xs ring-1 ring-[#492785]/25 dark:ring-purple-300/30"
+                    />
+                  ) : (
+                    <div className="w-7 h-7 rounded-full bg-gradient-to-br from-[#6B3AC2] to-[#492785] flex items-center justify-center text-white text-xs font-bold select-none shrink-0 shadow-xs">
+                      {authSession.fullName.charAt(0).toUpperCase()}
+                    </div>
+                  )}
                   <div className="hidden md:block leading-tight">
                     <div className="text-xs font-semibold text-slate-900 dark:text-purple-50 whitespace-nowrap">
                       {authSession.fullName}
@@ -553,7 +577,7 @@ export const HeaderAndLifecycle: React.FC<HeaderAndLifecycleProps> = ({
                       {authSession.role}
                     </div>
                   </div>
-                </div>
+                </button>
 
                 {onLogout && (
                   <button

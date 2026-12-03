@@ -1015,3 +1015,393 @@ export async function deleteUnifiedSystemUser(
     await supabase.from('system_users').delete().eq('id', matchedId);
   }
 }
+
+export function syncProfileChangesToSession(
+  targetUserId: string,
+  patch: { fullName?: string; email?: string; role?: SystemRole }
+): AuthSession | null {
+  const current = loadSession();
+  if (!current) return null;
+  const sameId = current.userId === targetUserId;
+  const sameEmail =
+    patch.email &&
+    current.email &&
+    patch.email.trim().toLowerCase() === current.email.trim().toLowerCase();
+  if (!sameId && !sameEmail) return current;
+
+  const next: AuthSession = {
+    ...current,
+    ...(patch.fullName?.trim() ? { fullName: patch.fullName.trim() } : {}),
+    ...(patch.email?.trim() ? { email: patch.email.trim().toLowerCase() } : {}),
+    ...(patch.role?.trim() ? { role: patch.role.trim() } : {}),
+  };
+  saveSession(next);
+  return next;
+}
+
+export async function updateOwnSystemUserProfile(
+  session: AuthSession,
+  patch: { fullName: string }
+): Promise<{ success: boolean; error?: string }> {
+  const cleanName = patch.fullName.trim();
+  if (!cleanName) {
+    return { success: false, error: 'Full name cannot be empty.' };
+  }
+  const now = new Date().toISOString();
+  const matchedId =
+    (await findMatchingSystemUserId({
+      id: session.userId,
+      email: session.email,
+      username: session.username,
+      fullName: session.fullName,
+    })) || session.userId;
+
+  const { error } = await supabase
+    .from('system_users')
+    .update({ full_name: cleanName, modified_at: now })
+    .eq('id', matchedId);
+
+  if (error) {
+    return { success: false, error: error.message };
+  }
+  syncProfileChangesToSession(session.userId, { fullName: cleanName });
+  return { success: true };
+}
+
+export function reconcileSystemAndProfileUsers(
+  profiles: UserProfile[],
+  sysUsers: SystemUser[]
+): UserProfile[] {
+  const merged: UserProfile[] = [];
+  const matchedSysIds = new Set<string>();
+
+  for (const profile of profiles) {
+    const cleanEmail = (profile.email || '').trim().toLowerCase();
+    const cleanName = profile.name.trim().toLowerCase();
+    const matchedSys = sysUsers.find(
+      (sys) =>
+        sys.id === profile.id ||
+        (cleanEmail && sys.email.trim().toLowerCase() === cleanEmail) ||
+        (cleanName && sys.fullName.trim().toLowerCase() === cleanName)
+    );
+    if (matchedSys) {
+      matchedSysIds.add(matchedSys.id);
+    }
+    const resolvedRole =
+      profile.headerSubtitle?.trim() ||
+      (matchedSys && matchedSys.role !== 'admin' && matchedSys.role !== 'user'
+        ? matchedSys.role
+        : profile.roleTitle);
+
+    merged.push({
+      ...profile,
+      email: profile.email || matchedSys?.email || '',
+      headerSubtitle: resolvedRole,
+      accountStatus: matchedSys
+        ? matchedSys.isActive
+          ? 'Active'
+          : 'Inactive'
+        : profile.accountStatus ?? 'Active',
+      isLocked: matchedSys ? matchedSys.isLocked : Boolean(profile.isLocked),
+      failedLoginCount: matchedSys
+        ? matchedSys.failedLoginCount
+        : profile.failedLoginCount ?? 0,
+      lastLoginDate: matchedSys?.lastLogin || profile.lastLoginDate,
+      requiresPasswordChange: matchedSys
+        ? matchedSys.requiresPasswordChange
+        : profile.requiresPasswordChange,
+    });
+  }
+
+  for (const sys of sysUsers) {
+    if (matchedSysIds.has(sys.id)) continue;
+    const roleLabel =
+      sys.role === 'admin'
+        ? 'System administrator'
+        : sys.role === 'user'
+          ? 'Auditor'
+          : sys.role || 'Auditor';
+    const isAdmin = isAdminAuditRole(roleLabel);
+    const displayName = sys.fullName || sys.username;
+    const isCAE = roleLabel.toLowerCase().includes('chief audit executive');
+    const isDivHead = roleLabel.toLowerCase().includes('division head') || roleLabel.toLowerCase().includes('supervisor');
+
+    merged.push({
+      id: sys.id,
+      name: displayName,
+      email: sys.email || `${sys.username}@citysavings.com.ph`,
+      roleTitle: roleLabel,
+      fullLabel: `${displayName} – ${roleLabel}`,
+      headerSubtitle: roleLabel,
+      department: roleLabel.toLowerCase().includes('auditee') ? 'Business Unit' : 'Internal Audit',
+      canApproveHead: isAdmin || isCAE || isDivHead,
+      canApproveIndependent: isAdmin || isCAE || isDivHead,
+      canApproveCAE: isAdmin || isCAE,
+      isPrivileged: isAdmin,
+      accountStatus: sys.isActive ? 'Active' : 'Inactive',
+      isLocked: sys.isLocked,
+      failedLoginCount: sys.failedLoginCount,
+      lastLoginDate: sys.lastLogin ?? undefined,
+      requiresPasswordChange: sys.requiresPasswordChange,
+      accountModifiedAt: sys.modifiedAt,
+    });
+  }
+
+  return merged;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Admin-Approved Password Change Requests (`master_data['password_change_requests']`)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export interface PasswordChangeRequest {
+  id: string;
+  userId: string;
+  username: string;
+  fullName: string;
+  email: string;
+  role: string;
+  newPasswordHash: string;
+  reason?: string;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  requestedAt: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+}
+
+const PASSWORD_REQUESTS_MASTER_ID = 'password_change_requests';
+const PASSWORD_REQUESTS_LOCAL_KEY = `ams_master_${PASSWORD_REQUESTS_MASTER_ID}`;
+
+async function savePasswordChangeRequestsList(requests: PasswordChangeRequest[]): Promise<boolean> {
+  try {
+    localStorage.setItem(PASSWORD_REQUESTS_LOCAL_KEY, JSON.stringify(requests));
+  } catch {
+    // ignore storage quota errors
+  }
+  const { error } = await supabase
+    .from('master_data')
+    .upsert({ id: PASSWORD_REQUESTS_MASTER_ID, data: requests });
+  if (error) {
+    console.error('savePasswordChangeRequestsList:', error.message);
+    return false;
+  }
+  return true;
+}
+
+export async function fetchPasswordChangeRequests(): Promise<PasswordChangeRequest[]> {
+  try {
+    const { data, error } = await supabase
+      .from('master_data')
+      .select('data')
+      .eq('id', PASSWORD_REQUESTS_MASTER_ID)
+      .maybeSingle();
+    if (!error && data && Array.isArray(data.data)) {
+      const list = data.data as PasswordChangeRequest[];
+      try {
+        localStorage.setItem(PASSWORD_REQUESTS_LOCAL_KEY, JSON.stringify(list));
+      } catch {
+        // ignore
+      }
+      return list;
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    const cached = localStorage.getItem(PASSWORD_REQUESTS_LOCAL_KEY);
+    if (cached) {
+      const parsed = JSON.parse(cached);
+      if (Array.isArray(parsed)) return parsed as PasswordChangeRequest[];
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+export async function submitPasswordChangeRequest(
+  session: AuthSession,
+  currentPassword: string,
+  newPassword: string,
+  reason?: string
+): Promise<{ success: boolean; error?: string; request?: PasswordChangeRequest }> {
+  if (!currentPassword || !newPassword) {
+    return { success: false, error: 'Current password and new password are required.' };
+  }
+
+  const matchedId =
+    (await findMatchingSystemUserId({
+      id: session.userId,
+      email: session.email,
+      username: session.username,
+      fullName: session.fullName,
+    })) || session.userId;
+
+  const { data, error: fetchErr } = await supabase
+    .from('system_users')
+    .select('id,username,password_hash,role,full_name,email')
+    .eq('id', matchedId)
+    .maybeSingle();
+
+  if (fetchErr || !data) {
+    return { success: false, error: 'Unable to locate your user account for password verification.' };
+  }
+
+  const currentHash = await hashPassword(currentPassword);
+  if (data.password_hash !== currentHash) {
+    return { success: false, error: 'Current password is incorrect.' };
+  }
+
+  const isPrivileged = isAdminAuditRole(data.role) || isAdminAuditRole(session.role);
+  const strength = validatePasswordStrength(newPassword, isPrivileged);
+  if (!strength.valid) {
+    return { success: false, error: strength.violations[0] || 'New password does not meet complexity policy.' };
+  }
+
+  const nextHash = await hashPassword(newPassword);
+  if (nextHash === currentHash) {
+    return { success: false, error: 'New password must differ from your current password.' };
+  }
+
+  const existing = await fetchPasswordChangeRequests();
+  const hasPending = existing.some(
+    (req) =>
+      req.status === 'Pending' &&
+      (req.userId === data.id ||
+        req.userId === session.userId ||
+        (req.email && data.email && req.email.toLowerCase() === String(data.email).toLowerCase()))
+  );
+  if (hasPending) {
+    return {
+      success: false,
+      error: 'You already have a pending password change request awaiting System Administrator approval.',
+    };
+  }
+
+  const now = new Date().toISOString();
+  const newReq: PasswordChangeRequest = {
+    id: `pwr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    userId: data.id,
+    username: String(data.username || session.username),
+    fullName: String(data.full_name || session.fullName),
+    email: String(data.email || session.email || ''),
+    role: session.role || String(data.role || 'Auditor'),
+    newPasswordHash: nextHash,
+    reason: reason?.trim() || undefined,
+    status: 'Pending',
+    requestedAt: now,
+  };
+
+  const ok = await savePasswordChangeRequestsList([newReq, ...existing]);
+  if (!ok) {
+    return { success: false, error: 'Failed to submit password change request to the database.' };
+  }
+  return { success: true, request: newReq };
+}
+
+export async function approvePasswordChangeRequest(
+  adminSession: AuthSession | null,
+  requestId: string,
+  reviewNote?: string
+): Promise<{ success: boolean; error?: string }> {
+  if (!adminSession || !isAdminAuditRole(adminSession.role)) {
+    return { success: false, error: 'Only a System administrator can approve password change requests.' };
+  }
+
+  const existing = await fetchPasswordChangeRequests();
+  const target = existing.find((req) => req.id === requestId);
+  if (!target) {
+    return { success: false, error: 'Password change request not found.' };
+  }
+  if (target.status !== 'Pending') {
+    return { success: false, error: `Request has already been ${target.status.toLowerCase()}.` };
+  }
+
+  const matchedId =
+    (await findMatchingSystemUserId({
+      id: target.userId,
+      email: target.email,
+      username: target.username,
+      fullName: target.fullName,
+    })) || target.userId;
+
+  const now = new Date().toISOString();
+  const { error: updateErr } = await supabase
+    .from('system_users')
+    .update({
+      password_hash: target.newPasswordHash,
+      requires_password_change: false,
+      is_locked: false,
+      failed_login_count: 0,
+      modified_at: now,
+    })
+    .eq('id', matchedId);
+
+  if (updateErr) {
+    return { success: false, error: `Unable to update password: ${updateErr.message}` };
+  }
+
+  await syncMatchingUserProfileSecurity(
+    { id: target.userId, email: target.email, full_name: target.fullName },
+    {
+      requires_password_change: false,
+      is_locked: false,
+      failed_login_count: 0,
+      password_last_changed: now,
+      account_modified_at: now,
+    }
+  );
+
+  const updatedList = existing.map((req) =>
+    req.id === requestId
+      ? {
+          ...req,
+          status: 'Approved' as const,
+          reviewedBy: adminSession.fullName,
+          reviewedAt: now,
+          reviewNote: reviewNote?.trim() || 'Approved by System administrator',
+        }
+      : req
+  );
+  await savePasswordChangeRequestsList(updatedList);
+  return { success: true };
+}
+
+export async function rejectPasswordChangeRequest(
+  adminSession: AuthSession | null,
+  requestId: string,
+  reviewNote?: string
+): Promise<{ success: boolean; error?: string }> {
+  if (!adminSession || !isAdminAuditRole(adminSession.role)) {
+    return { success: false, error: 'Only a System administrator can reject password change requests.' };
+  }
+
+  const existing = await fetchPasswordChangeRequests();
+  const target = existing.find((req) => req.id === requestId);
+  if (!target) {
+    return { success: false, error: 'Password change request not found.' };
+  }
+  if (target.status !== 'Pending') {
+    return { success: false, error: `Request has already been ${target.status.toLowerCase()}.` };
+  }
+
+  const now = new Date().toISOString();
+  const updatedList = existing.map((req) =>
+    req.id === requestId
+      ? {
+          ...req,
+          status: 'Rejected' as const,
+          reviewedBy: adminSession.fullName,
+          reviewedAt: now,
+          reviewNote: reviewNote?.trim() || 'Rejected by System administrator',
+        }
+      : req
+  );
+  const ok = await savePasswordChangeRequestsList(updatedList);
+  if (!ok) {
+    return { success: false, error: 'Unable to record rejection.' };
+  }
+  return { success: true };
+}
+

@@ -377,6 +377,35 @@ export function hasMatrixCapability(
   return permission.trim() !== '' && permission.trim() !== '—';
 }
 
+export function mergeMatrixWithDefaultRows(
+  savedRows: RolePermissionMatrixRow[] | null | undefined,
+  defaultRows: RolePermissionMatrixRow[]
+): RolePermissionMatrixRow[] {
+  if (!Array.isArray(savedRows) || savedRows.length === 0) {
+    return defaultRows.map((r) => ({ ...r }));
+  }
+  const existingCapabilities = new Set(
+    savedRows.map((r) => r.capability.trim().toLowerCase())
+  );
+  const missingDefaults = defaultRows.filter(
+    (def) => !existingCapabilities.has(def.capability.trim().toLowerCase())
+  );
+  if (missingDefaults.length === 0) return savedRows;
+  // Insert missing overview/timeline/portal defaults cleanly alongside saved rows
+  const orderMap = new Map(
+    defaultRows.map((r, idx) => [r.capability.trim().toLowerCase(), idx])
+  );
+  const combined = [...savedRows, ...missingDefaults.map((r) => ({ ...r }))];
+  return combined.sort((a, b) => {
+    const aIdx = orderMap.get(a.capability.trim().toLowerCase());
+    const bIdx = orderMap.get(b.capability.trim().toLowerCase());
+    if (aIdx !== undefined && bIdx !== undefined) return aIdx - bIdx;
+    if (aIdx !== undefined) return -1;
+    if (bIdx !== undefined) return 1;
+    return 0;
+  });
+}
+
 export function canAccessTab(
   userRole?: string,
   tab?: MainTabId,
@@ -384,7 +413,7 @@ export function canAccessTab(
   permissionMatrix?: RolePermissionMatrixRow[]
 ): { allowed: boolean; reason?: string; requiredRole?: string } {
   if (!accessActive || !tab) return { allowed: true };
-  if (tab === 'overview' || tab === 'readme') return { allowed: true };
+  if (tab === 'readme' || tab === 'profile') return { allowed: true };
 
   // When the configurable Role Permission Matrix is active, honor it directly
   if (permissionMatrix && permissionMatrix.length > 0) {
@@ -431,11 +460,16 @@ export function canAccessTab(
 
 const getTabCapability = (tab: MainTabId): string | undefined => {
   switch (tab) {
+    case 'overview':
+      return 'Overview Dashboard';
     case 'universe':
       return 'Audit Universe & Inherent Risk Scoring';
     case 'annual-plan':
-    case 'timeline':
       return 'Annual Audit Plan & Budgeted Hours';
+    case 'timeline':
+      return 'Timeline & Calendar of Activities';
+    case 'my-audits':
+      return 'My Audits Portal (Auditee Collaboration)';
     case 'issues':
       return 'Stage 06 Follow-up, Extensions & Issue Closure';
     case 'master-data':
@@ -459,8 +493,8 @@ function canAccessTabByRole(
 
   if (norm === 'Executive Viewer' || norm === 'Audit Committee Member') {
     const allowedTabs: MainTabId[] = norm === 'Executive Viewer'
-      ? ['overview', 'annual-plan', 'timeline', 'readme']
-      : ['overview', 'annual-plan', 'timeline', 'issues', 'readme'];
+      ? ['overview', 'annual-plan', 'timeline', 'readme', 'profile']
+      : ['overview', 'annual-plan', 'timeline', 'issues', 'readme', 'profile'];
     if (tab && allowedTabs.includes(tab)) return { allowed: true };
     return {
       allowed: false,
@@ -475,7 +509,8 @@ function canAccessTabByRole(
       tab === 'my-audits' ||
       tab === 'fieldwork' ||
       tab === 'issues' ||
-      tab === 'readme'
+      tab === 'readme' ||
+      tab === 'profile'
     ) {
       return { allowed: true };
     }
@@ -529,9 +564,32 @@ function isWritePermission(val?: string): boolean {
   return true;
 }
 
+function isApprovePermission(val?: string): boolean {
+  if (!val) return false;
+  const v = val.trim().toLowerCase();
+  if (!v || v === '—') return false;
+  return (
+    v === 'full' ||
+    v.includes('approve') ||
+    v.includes('sign-off') ||
+    v.includes('override') ||
+    v.includes('close critical')
+  );
+}
+
+export type RbacAction =
+  | 'manage_users'
+  | 'clear_working_note'
+  | 'approve_cae_report'
+  | 'edit_universe'
+  | 'edit_annual_plan'
+  | 'approve_annual_plan'
+  | 'manage_issues'
+  | 'configure_master_data';
+
 export function canPerformAction(
   user: UserProfile,
-  action: 'manage_users' | 'clear_working_note' | 'approve_cae_report' | 'edit_universe' | 'edit_annual_plan' | 'configure_master_data',
+  action: RbacAction,
   accessActive = true,
   permissionMatrix?: RolePermissionMatrixRow[]
 ): { allowed: boolean; reason?: string } {
@@ -540,18 +598,22 @@ export function canPerformAction(
   const role = normalizeRole(rawRole);
 
   if (permissionMatrix && permissionMatrix.length > 0) {
-    const capMap: Record<typeof action, string> = {
+    const capMap: Record<RbacAction, string> = {
       manage_users: 'User Accounts & Role Assignments (Access)',
       clear_working_note: 'Stage 03 Tier 1 Independent Quality Review',
       approve_cae_report: 'Stage 05 Final Audit Report Issuance',
       edit_universe: 'Audit Universe & Inherent Risk Scoring',
       edit_annual_plan: 'Annual Audit Plan & Budgeted Hours',
+      approve_annual_plan: 'Annual Audit Plan & Budgeted Hours',
+      manage_issues: 'Stage 06 Follow-up, Extensions & Issue Closure',
       configure_master_data: 'System Setup, Master Data & Settings',
     };
     const cap = capMap[action];
     const perm = getMatrixPermissionValue(rawRole, cap, permissionMatrix);
     if (perm !== undefined) {
-      if (isWritePermission(perm)) return { allowed: true };
+      const passed =
+        action === 'approve_annual_plan' ? isApprovePermission(perm) : isWritePermission(perm);
+      if (passed) return { allowed: true };
       return {
         allowed: false,
         reason: `Your role (${rawRole || role}) has "${perm || '—'}" permission for "${cap}" in the Role Permission Matrix.`,
@@ -608,6 +670,28 @@ export function canPerformAction(
       return {
         allowed: false,
         reason: 'Scheduling engagements and auto-assigning leads requires Audit Division Head or CAE authority.',
+      };
+
+    case 'approve_annual_plan':
+      if (
+        role === 'System administrator' ||
+        role === 'Chief Audit Executive' ||
+        role === 'Audit Committee Member'
+      ) {
+        return { allowed: true };
+      }
+      return {
+        allowed: false,
+        reason: 'Approving or returning the Annual Audit Plan requires CAE, Audit Committee, or System Administrator authority in the Role Permission Matrix.',
+      };
+
+    case 'manage_issues':
+      if (role !== 'Executive Viewer' && role !== 'Audit Committee Member') {
+        return { allowed: true };
+      }
+      return {
+        allowed: false,
+        reason: 'Read-only oversight roles cannot modify issue remediation or closure records.',
       };
 
     case 'configure_master_data':
