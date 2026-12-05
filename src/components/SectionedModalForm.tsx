@@ -97,7 +97,7 @@ export const SectionedModalForm: React.FC<SectionedModalFormProps> = ({
         {/* Page / Section Navigation Bar */}
         <nav
           aria-label="Form sections"
-          className="mt-4 flex items-center gap-1.5 overflow-x-auto pb-0.5"
+          className="mt-4 flex flex-wrap items-center gap-2"
         >
           {sections.map((section, idx) => {
             const isActive = idx === safeStep;

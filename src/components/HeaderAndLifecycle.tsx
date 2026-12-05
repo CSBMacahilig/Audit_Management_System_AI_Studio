@@ -569,11 +569,11 @@ export const HeaderAndLifecycle: React.FC<HeaderAndLifecycleProps> = ({
                       {authSession.fullName.charAt(0).toUpperCase()}
                     </div>
                   )}
-                  <div className="hidden md:block leading-tight">
-                    <div className="text-xs font-semibold text-slate-900 dark:text-purple-50 whitespace-nowrap">
+                  <div className="hidden md:block leading-tight max-w-[160px] min-w-0">
+                    <div className="text-xs font-semibold text-slate-900 dark:text-purple-50 truncate">
                       {authSession.fullName}
                     </div>
-                    <div className="text-[11px] text-slate-600 dark:text-purple-300/80 whitespace-nowrap">
+                    <div className="text-[11px] text-slate-600 dark:text-purple-300/80 truncate">
                       {authSession.role}
                     </div>
                   </div>
@@ -596,7 +596,7 @@ export const HeaderAndLifecycle: React.FC<HeaderAndLifecycleProps> = ({
         </header>
 
         {/* Scrollable Workspace Content */}
-        <main className="flex-1 w-full max-w-[1380px] mx-auto px-4 sm:px-8 py-6 space-y-5">
+        <main className="flex-1 w-full max-w-[1380px] mx-auto px-4 sm:px-8 py-6 space-y-6">
           {/* Unrestricted Setup Banner — shown ONLY when admin turns access restrictions off */}
           {isAdminAccount && accessMode === 'off' && (
             <div className="relative z-30 px-4 py-2.5 bg-amber-50/85 dark:bg-amber-950/50 border border-amber-200/90 dark:border-amber-400/25 backdrop-blur-xl rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs shadow-xs">
@@ -649,11 +649,11 @@ export const HeaderAndLifecycle: React.FC<HeaderAndLifecycleProps> = ({
             )}
 
             {/* Sleek Glassmorphic 7-Stage Audit Lifecycle Stepper */}
-            <div className="bg-white/70 dark:bg-[#1C1433]/70 backdrop-blur-xl rounded-2xl border border-white/80 dark:border-purple-300/15 px-3.5 py-2.5 shadow-[0_8px_28px_rgba(73,39,133,0.06)] dark:shadow-[0_8px_28px_rgba(0,0,0,0.3)] flex items-center gap-2 overflow-x-auto">
-              <span className="text-[11px] font-semibold text-[#5E438E] dark:text-purple-300/80 whitespace-nowrap shrink-0 pr-1.5">
+            <div className="bg-white/70 dark:bg-[#1C1433]/70 backdrop-blur-xl rounded-2xl border border-white/80 dark:border-purple-300/15 px-4 py-3 shadow-[0_8px_28px_rgba(73,39,133,0.06)] dark:shadow-[0_8px_28px_rgba(0,0,0,0.3)] flex flex-col lg:flex-row lg:items-center gap-2.5">
+              <span className="text-[11px] font-semibold text-[#5E438E] dark:text-purple-300/80 whitespace-nowrap shrink-0 pr-2">
                 Audit lifecycle
               </span>
-              <div className="flex items-center gap-1 flex-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 flex-1 min-w-0">
                 {LIFECYCLE_STAGES.map((stage, idx) => {
                   const isCurrent = stage.id === activeLifecycleStage;
                   return (
@@ -680,7 +680,7 @@ export const HeaderAndLifecycle: React.FC<HeaderAndLifecycleProps> = ({
                         <span>{stage.title}</span>
                       </button>
                       {idx < LIFECYCLE_STAGES.length - 1 && (
-                        <span aria-hidden="true" className="text-slate-300 dark:text-purple-300/30 text-xs shrink-0 select-none">
+                        <span aria-hidden="true" className="hidden xl:inline text-slate-300 dark:text-purple-300/30 text-xs shrink-0 select-none">
                           ›
                         </span>
                       )}

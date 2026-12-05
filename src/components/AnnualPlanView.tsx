@@ -1013,12 +1013,12 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
   return (
     <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
       {/* Clean Top Header */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
+      <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+        <div className="min-w-0">
           <h2 className="text-[19px] font-bold text-slate-900 dark:text-purple-50 tracking-tight">
             Annual audit plan {selectedYear}
           </h2>
-          <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5 tabular-nums">
+          <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-1 tabular-nums">
             {yearEngagementsForPlan.length} {yearEngagementsForPlan.length === 1 ? 'engagement' : 'engagements'} ·{' '}
             {totalBudgetedHours.toLocaleString()} budgeted hours · {highRiskCount} high-risk · Status:{' '}
             <strong className={planStatusTextClass}>{planLifecycleStatus}</strong>
@@ -1026,7 +1026,7 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {onOpenReadme && (
             <button
               type="button"
@@ -1083,7 +1083,7 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
 
       {/* Explicit Approval Requirement & Connected Workflow Strip */}
       <div
-        className={`mt-4 px-4 py-3 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-3 ${
+        className={`mt-5 px-4 py-3.5 rounded-lg border text-xs flex flex-col xl:flex-row xl:items-center justify-between gap-4 ${
           planLifecycleStatus === 'Approved'
             ? 'bg-emerald-50/75 dark:bg-emerald-500/10 border-emerald-200/80 dark:border-emerald-400/25 text-emerald-950 dark:text-emerald-100'
             : planLifecycleStatus === 'Submitted for approval' || planLifecycleStatus === 'Pending 2nd approval'
@@ -1091,9 +1091,9 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
             : 'bg-purple-50/75 dark:bg-purple-500/10 border-purple-200/80 dark:border-purple-300/20 text-slate-800 dark:text-purple-100'
         }`}
       >
-        <div className="flex items-start gap-2.5">
+        <div className="flex items-start gap-2.5 min-w-0">
           <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-[#492785] dark:text-purple-300" />
-          <div>
+          <div className="min-w-0">
             <div className="font-semibold">
               {planLifecycleStatus === 'Approved'
                 ? `Approval complete: Annual Plan ${selectedYear} is formally Approved`
@@ -1103,25 +1103,25 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
                 ? `Revisions required: Update Annual Plan ${selectedYear} and re-submit for approval`
                 : `Approval required: Annual Plan ${selectedYear} must be submitted and formally approved`}
             </div>
-            <div className="text-[11px] opacity-85 mt-0.5">
+            <div className="text-[11px] opacity-85 mt-0.5 leading-relaxed">
               Yes — each audit year (including Annual Plan {selectedYear}) follows formal approval before locking scope (Draft → Submitted for approval → Optional 2nd approval → Approved).
             </div>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium shrink-0">
           <button
             type="button"
             onClick={() => onOpenUniverseEntity?.('')}
-            className="px-2 py-1 rounded bg-white/80 dark:bg-white/10 border border-slate-300/80 dark:border-purple-300/20 text-[#492785] dark:text-purple-200 hover:bg-purple-100/70 dark:hover:bg-white/15 cursor-pointer"
+            className="px-2.5 py-1 rounded bg-white/80 dark:bg-white/10 border border-slate-300/80 dark:border-purple-300/20 text-[#492785] dark:text-purple-200 hover:bg-purple-100/70 dark:hover:bg-white/15 cursor-pointer whitespace-nowrap"
           >
             1. Audit Universe ({universe.length})
           </button>
           <span className="text-slate-400">→</span>
-          <span className="px-2 py-1 rounded bg-[#492785] text-white font-semibold">
+          <span className="px-2.5 py-1 rounded bg-[#492785] text-white font-semibold whitespace-nowrap">
             2. Annual Plan {selectedYear} ({yearEngagementsForPlan.length})
           </span>
           <span className="text-slate-400">→</span>
-          <span className="px-2 py-1 rounded bg-white/70 dark:bg-white/10 border border-slate-300/70 dark:border-purple-300/20">
+          <span className="px-2.5 py-1 rounded bg-white/70 dark:bg-white/10 border border-slate-300/70 dark:border-purple-300/20 whitespace-nowrap">
             3. Fieldwork ({inExecutionCount})
           </span>
         </div>
@@ -1242,8 +1242,8 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
           })}
         </div>
 
-        <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs text-slate-700 dark:text-purple-200 max-w-2xl">
+        <div className="px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="text-xs text-slate-700 dark:text-purple-200 max-w-2xl leading-relaxed">
             <strong className="text-slate-900 dark:text-purple-50">Next step: </strong>
             {planLifecycleStatus === 'Approved'
               ? 'This annual plan is approved. Click Open on any engagement row below to work in Fieldwork, or request a plan change if scope updates are needed.'
@@ -1260,7 +1260,7 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
               : 'All leads are assigned. Submit the Annual Plan to the Audit Committee for approval.'}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             {(planLifecycleStatus === 'Draft' || planLifecycleStatus === 'Changes requested') && canEditPlan && (
               <>
                 <button
@@ -1582,8 +1582,8 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
       )}
 
       {/* Search, Year, Type, Division & Status Filter Bar (AP-01) */}
-      <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[300px]">
+      <div className="mt-6 space-y-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <select
             aria-label="Select plan year"
             value={selectedYear}
@@ -1623,8 +1623,8 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search ref, audit, entity, lead"
-            className="flex-1 min-w-[180px] max-w-md px-3.5 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 placeholder:text-slate-400 focus:outline-none focus:border-[#492785]"
+            placeholder="Search ref, audit, entity, lead..."
+            className="flex-1 min-w-[220px] px-3.5 py-2 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 placeholder:text-slate-400 focus:outline-none focus:border-[#492785]"
           />
         </div>
 
@@ -1637,9 +1637,9 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setStatusFilter(tab.id)}
-                className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                className={`px-3 py-1.5 rounded-md text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                   active
-                    ? 'bg-slate-900 text-white border-slate-900 font-semibold'
+                    ? 'bg-[#492785] text-white border-[#492785] font-semibold shadow-2xs'
                     : 'bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl text-slate-700 dark:text-purple-200 border-slate-300/90 dark:border-purple-300/25 hover:bg-purple-50/70 dark:hover:bg-white/10'
                 }`}
               >
@@ -1719,9 +1719,9 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
                     </div>
                   </td>
 
-                  <td className="py-3.5 px-4 align-top" onClick={(event) => event.stopPropagation()}>
+                  <td className="py-4 px-4 align-top" onClick={(event) => event.stopPropagation()}>
                     {canEditRows ? (
-                      <div className="space-y-1.5">
+                      <div className="space-y-1.5 min-w-[165px]">
                         <select
                           aria-label={`Audit division for ${eng.ref}`}
                           value={eng.auditDivisionId || ''}
@@ -1738,7 +1738,7 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
                               modifiedAt: new Date().toISOString(),
                             });
                           }}
-                          className="w-full max-w-48 px-2 py-1 bg-white/80 dark:bg-[#1B1330]/80 border border-slate-300/90 dark:border-purple-300/25 rounded text-[11px] text-slate-700 dark:text-purple-200"
+                          className="w-full min-w-[165px] px-2.5 py-1.5 bg-white/80 dark:bg-[#1B1330]/80 border border-slate-300/90 dark:border-purple-300/25 rounded text-[11px] text-slate-700 dark:text-purple-200"
                         >
                           <option value="">Division: Unassigned</option>
                           {auditDivisionRiskScales.map((scale) => (
@@ -1756,7 +1756,7 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
                               modifiedAt: new Date().toISOString(),
                             });
                           }}
-                          className="w-full max-w-48 px-2 py-1 bg-white/80 dark:bg-[#1B1330]/80 border border-slate-300/90 dark:border-purple-300/25 rounded text-[11px] text-slate-800 dark:text-purple-100"
+                          className="w-full min-w-[165px] px-2.5 py-1.5 bg-white/80 dark:bg-[#1B1330]/80 border border-slate-300/90 dark:border-purple-300/25 rounded text-[11px] text-slate-800 dark:text-purple-100"
                         >
                           <option value="">Lead: Unassigned</option>
                           {eng.lead && !activeAuditors.some((a) => a.name === eng.lead) && (
@@ -1790,14 +1790,14 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
                     </div>
                   </td>
 
-                  <td className="py-3.5 px-4 align-top" onClick={(event) => event.stopPropagation()}>
-                    <div className="flex flex-col items-start gap-1">
+                  <td className="py-4 px-4 align-top" onClick={(event) => event.stopPropagation()}>
+                    <div className="flex flex-col items-start gap-1.5">
                       {canEditRows ? (
                         <select
                           aria-label={`Audit status for ${eng.ref}`}
                           value={eng.status}
                           onChange={(event) => onUpdateEngagementStatus(eng.id, event.target.value)}
-                          className="max-w-36 px-2 py-1 bg-white/80 dark:bg-[#1B1330]/80 border border-slate-300/90 dark:border-purple-300/25 rounded text-[11px] font-medium text-slate-800 dark:text-purple-100"
+                          className="min-w-[140px] px-2.5 py-1.5 bg-white/80 dark:bg-[#1B1330]/80 border border-slate-300/90 dark:border-purple-300/25 rounded text-[11px] font-medium text-slate-800 dark:text-purple-100"
                         >
                           {[...new Set([...auditStatuses, eng.status])].map((status) => (
                             <option key={status} value={status}>{status}</option>
@@ -2780,13 +2780,13 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 <input
                   type="text"
                   value={draftSearch}
                   onChange={(e) => setDraftSearch(e.target.value)}
                   placeholder="Search entity or code..."
-                  className="px-3 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-xs text-slate-900 dark:text-purple-50"
+                  className="sm:col-span-2 lg:col-span-1 px-3 py-2 border border-slate-300/90 dark:border-purple-300/25 rounded-md bg-white/90 dark:bg-[#24193E]/90 text-xs text-slate-900 dark:text-purple-50"
                 />
                 <select
                   value={draftDivisionFilter}

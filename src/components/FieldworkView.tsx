@@ -639,7 +639,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
           </div>
 
           {ongoingCards.length > 0 ? (
-            <div className="mt-5 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="mt-5 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
               {ongoingCards.map((card) => {
                 const matchedEng = card.engagement;
 
@@ -650,7 +650,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                       onSelectEngagement(matchedEng);
                       onSelectSubTab('dashboard');
                     }}
-                    className="border border-white/75 dark:border-purple-300/15 hover:border-[#542D84]/60 rounded-lg p-4 transition-all cursor-pointer bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:shadow-xs flex flex-col justify-between"
+                    className="border border-white/75 dark:border-purple-300/15 hover:border-[#542D84]/60 rounded-lg p-5 transition-all cursor-pointer bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl hover:shadow-xs flex flex-col justify-between"
                   >
                     <div>
                       <div className="flex items-center justify-between gap-2">
@@ -760,7 +760,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
               {plannedScheduledAudits.map((pe) => {
                 const gate = canStartFieldwork(pe);
                 return (
-                  <div key={pe.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div key={pe.id} className="py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                     <div>
                       <div className="font-bold text-slate-900 dark:text-purple-50">
                         <span className="font-mono-tabular">{pe.ref}</span> · {pe.title}
@@ -1408,7 +1408,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
       </div>
 
       {/* Sub-navigation Tabs */}
-      <div className="border-b border-slate-300/80 flex items-center gap-1 overflow-x-auto px-1">
+      <div className="border-b border-slate-300/80 dark:border-purple-300/20 flex flex-wrap items-center gap-1.5 px-1">
         {SUB_TABS.map((st) => {
           const isActive = activeSubTab === st.id;
           return (
@@ -1435,11 +1435,11 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
 
       {/* SUB-TAB 1: DASHBOARD */}
       {activeSubTab === 'dashboard' && (
-        <div className="space-y-4 pt-1">
+        <div className="space-y-5 pt-1">
           {/* 6 KPI Summary Cards */}
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {/* 1. FIELDWORK */}
-            <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 p-4 shadow-2xs flex flex-col justify-between">
+            <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 p-5 shadow-2xs flex flex-col justify-between">
               <div>
                 <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-purple-300/75">
                   FIELDWORK
@@ -1462,7 +1462,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             {/* 2. TIMELINE ACTIVITIES */}
             <div
               onClick={() => setShowCockpitModal(true)}
-              className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 hover:border-[#542D84]/50 p-4 shadow-2xs flex flex-col justify-between cursor-pointer"
+              className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 hover:border-[#542D84]/50 p-5 shadow-2xs flex flex-col justify-between cursor-pointer"
             >
               <div>
                 <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-purple-300/75">
@@ -1480,7 +1480,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             {/* 3. WORKING NOTES */}
             <div
               onClick={() => onSelectSubTab('working-notes')}
-              className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 hover:border-[#542D84]/50 p-4 shadow-2xs flex flex-col justify-between cursor-pointer"
+              className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 hover:border-[#542D84]/50 p-5 shadow-2xs flex flex-col justify-between cursor-pointer"
             >
               <div>
                 <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-purple-300/75">
@@ -1498,7 +1498,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             {/* 4. FINDINGS */}
             <div
               onClick={() => onSelectSubTab('findings')}
-              className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 hover:border-[#542D84]/50 p-4 shadow-2xs flex flex-col justify-between cursor-pointer"
+              className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 hover:border-[#542D84]/50 p-5 shadow-2xs flex flex-col justify-between cursor-pointer"
             >
               <div>
                 <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-purple-300/75">
@@ -1520,14 +1520,14 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                 <span className="px-1.5 py-0.5 rounded bg-[#C99E2C] text-white font-bold text-[11px]">
                   {medLowFindings}
                 </span>
-                <span>—</span>
+                <span>Med/Low</span>
               </div>
             </div>
 
             {/* 5. REVIEW QUEUE */}
             <div
               onClick={() => onSelectSubTab('review')}
-              className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 hover:border-[#542D84]/50 p-4 shadow-2xs flex flex-col justify-between cursor-pointer"
+              className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 hover:border-[#542D84]/50 p-5 shadow-2xs flex flex-col justify-between cursor-pointer"
             >
               <div>
                 <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-purple-300/75">
@@ -1545,7 +1545,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             {/* 6. FILES */}
             <div
               onClick={() => onSelectSubTab('files')}
-              className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 hover:border-[#542D84]/50 p-4 shadow-2xs flex flex-col justify-between cursor-pointer"
+              className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 hover:border-[#542D84]/50 p-5 shadow-2xs flex flex-col justify-between cursor-pointer"
             >
               <div>
                 <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-purple-300/75">
@@ -1562,7 +1562,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
           </div>
 
           {/* Needs Attention & Recent Activity Panels */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             {/* Left Panel: Needs attention (5 cols) */}
             <div className="lg:col-span-5 bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
               <h3 className="text-[16px] font-bold text-slate-900 dark:text-purple-50">Needs attention</h3>
@@ -1715,9 +1715,9 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             {filteredNotes.map((wn) => (
               <div
                 key={wn.id}
-                className="py-4 flex flex-col lg:flex-row lg:items-start justify-between gap-4"
+                className="py-5 flex flex-col xl:flex-row xl:items-start justify-between gap-5"
               >
-                <div className="space-y-1.5 flex-1">
+                <div className="space-y-2 flex-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono-tabular text-xs font-bold px-2 py-0.5 bg-purple-100/55 dark:bg-white/[0.08] rounded text-slate-800 dark:text-purple-100">
                       {wn.ref}
@@ -1748,7 +1748,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     Prepared by <strong className="text-slate-700 dark:text-purple-200">{wn.author}</strong> · Updated{' '}
                     <span className="font-mono-tabular">{wn.updatedAt}</span>
                   </div>
-                  <div className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-3 bg-slate-50/90 dark:bg-white/[0.04] p-3 rounded-md border border-slate-200/80 dark:border-purple-300/15 text-xs">
+                  <div className="mt-2.5 grid grid-cols-1 md:grid-cols-2 gap-4 bg-purple-50/45 dark:bg-white/[0.03] p-4 rounded-lg text-xs">
                     <div>
                       <span className="font-semibold text-slate-800 dark:text-purple-100 block mb-0.5">
                         Walkthrough &amp; Testing Procedure:
@@ -1915,7 +1915,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
             {eng.findings.map((fnd) => (
               <div
                 key={fnd.id}
-                className="border border-slate-200/85 dark:border-purple-300/15 rounded-lg p-5 space-y-3 hover:border-slate-300 transition-colors"
+                className="border border-slate-200/85 dark:border-purple-300/15 rounded-lg p-5 space-y-4 hover:border-slate-300 transition-colors"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1948,7 +1948,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-slate-700 dark:text-purple-200 bg-white/55 dark:bg-white/[0.04] p-3.5 rounded-md border border-slate-200/80 dark:border-purple-300/15">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs text-slate-700 dark:text-purple-200 bg-purple-50/40 dark:bg-white/[0.03] p-4 rounded-lg">
                   <div>
                     <strong className="text-slate-900 dark:text-purple-50 block">1. Condition (What was found):</strong>
                     {fnd.condition}
@@ -2363,7 +2363,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                     </button>
                   </div>
                   {planActionPlans.map((ap, idx) => (
-                    <div key={ap.id} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center bg-white/80 dark:bg-white/[0.04] p-2 rounded">
+                    <div key={ap.id} className="grid grid-cols-1 md:grid-cols-2 gap-2.5 bg-white/80 dark:bg-white/[0.04] p-3 rounded-md border border-slate-200/70 dark:border-purple-300/15">
                       <input
                         type="text"
                         value={ap.description}
@@ -2373,7 +2373,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                           )
                         }
                         placeholder="Action plan deliverable..."
-                        className="sm:col-span-4 px-2 py-1 border border-slate-300/90 dark:border-purple-300/25 rounded"
+                        className="md:col-span-2 px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded"
                       />
                       <select
                         aria-label="Accountable Issue Owner"
@@ -2383,7 +2383,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                             prev.map((row, i) => (i === idx ? { ...row, issueOwnerAccountable: e.target.value } : row))
                           )
                         }
-                        className="sm:col-span-3 px-2 py-1 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                        className="px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
                       >
                         <option value="">Issue Owner (Accountable)...</option>
                         {assignableOwners.map((o) => (
@@ -2398,30 +2398,35 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                             prev.map((row, i) => (i === idx ? { ...row, actionOwnerResponsible: e.target.value } : row))
                           )
                         }
-                        className="sm:col-span-3 px-2 py-1 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
+                        className="px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded bg-white/90 dark:bg-[#24193E]/90"
                       >
                         <option value="">Action Owner (Responsible)...</option>
                         {assignableOwners.map((o) => (
                           <option key={`ap-ao-${o.key}`} value={o.label}>{o.label}</option>
                         ))}
                       </select>
-                      <div className="sm:col-span-2 flex items-center gap-1">
-                        <input
-                          type="date"
-                          value={toDateInputValue(ap.targetDate)}
-                          onChange={(e) =>
-                            setPlanActionPlans((prev) =>
-                              prev.map((row, i) => (i === idx ? { ...row, targetDate: e.target.value } : row))
-                            )
-                          }
-                          className="w-full px-1.5 py-1 border border-slate-300/90 dark:border-purple-300/25 rounded"
-                        />
+                      <div className="md:col-span-2 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-medium text-slate-500 dark:text-purple-300/75 whitespace-nowrap">
+                            Target date:
+                          </span>
+                          <input
+                            type="date"
+                            value={toDateInputValue(ap.targetDate)}
+                            onChange={(e) =>
+                              setPlanActionPlans((prev) =>
+                                prev.map((row, i) => (i === idx ? { ...row, targetDate: e.target.value } : row))
+                              )
+                            }
+                            className="px-2.5 py-1.5 border border-slate-300/90 dark:border-purple-300/25 rounded"
+                          />
+                        </div>
                         <button
                           type="button"
                           onClick={() => setPlanActionPlans((prev) => prev.filter((_, i) => i !== idx))}
-                          className="text-rose-600 font-bold px-1 cursor-pointer"
+                          className="text-rose-600 hover:text-rose-700 font-semibold text-[11px] px-2 py-1 cursor-pointer"
                         >
-                          ✕
+                          Remove item
                         </button>
                       </div>
                     </div>
@@ -2554,7 +2559,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                 };
 
                 return (
-                  <div key={req.id} className="py-3.5 space-y-2">
+                  <div key={req.id} className="py-4 space-y-2.5">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div>
                         <div className="font-bold text-slate-900 dark:text-purple-50">
@@ -4906,7 +4911,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
         return (
           <ModalPortal>
             <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 z-[70]">
-              <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-4xl w-full p-6 space-y-4 text-xs max-h-[90vh] overflow-y-auto">
+              <div className="bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-2xl rounded-xl border border-white/80 dark:border-purple-300/20 shadow-2xl max-w-5xl w-full p-6 space-y-5 text-xs max-h-[90vh] overflow-y-auto">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <div className="font-mono-tabular font-bold text-[#542D84] dark:text-purple-300">
@@ -4963,7 +4968,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                       <h4 className="font-bold text-slate-900 dark:text-purple-50 uppercase tracking-wider mb-2">
                         9 Pre-Fieldwork Readiness Checks
                       </h4>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                         {readiness.checks.map((chk) => (
                           <div
                             key={chk.id}
@@ -5190,7 +5195,7 @@ export const FieldworkView: React.FC<FieldworkViewProps> = ({
                       )}
                     </div>
 
-                    <div className="p-3.5 rounded-lg border border-slate-200/85 dark:border-purple-300/15 bg-white/60 dark:bg-white/[0.03] grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
+                    <div className="p-4 rounded-lg border border-slate-200/85 dark:border-purple-300/15 bg-white/60 dark:bg-white/[0.03] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
                       <div>
                         <label className="block font-semibold mb-1">Auditor</label>
                         <select

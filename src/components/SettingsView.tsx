@@ -591,7 +591,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       {/* Clean Sub-Navigation for Settings */}
       <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-slate-200/85 dark:border-purple-300/15 p-1.5 flex flex-wrap items-center gap-1 shadow-2xs">
         {([
@@ -632,21 +632,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       )}
 
       {settingsTab === 'risk' && (
-      <>
-      {/* Top 2-Column Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Left Card: Audit frequency by risk rating */}
+      <div className="space-y-5">
+        {/* Card 1: Fallback audit frequency by risk rating */}
         <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
           <h2 className="text-[18px] font-bold text-slate-900 dark:text-purple-50 tracking-tight">
             Fallback frequency for unassigned entities
           </h2>
-          <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-1 leading-relaxed">
+          <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-1 leading-relaxed max-w-3xl">
             Used only until an entity or engagement is assigned to an audit division.
-            Division-specific audit cycles are configured in the risk scale table.
+            Division-specific audit cycles are configured in the risk scale table below.
           </p>
 
-          <form onSubmit={handleSaveFrequencies} className="mt-5">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <form onSubmit={handleSaveFrequencies} className="mt-5 flex flex-col lg:flex-row lg:items-end gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 flex-1">
               {[
                 { label: 'High (months)', val: high, set: setHigh },
                 { label: 'Medium (months)', val: med, set: setMed },
@@ -668,10 +666,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               ))}
             </div>
 
-            <div className="mt-5">
+            <div className="shrink-0">
               <button
                 type="submit"
-                className="px-4 py-2.5 bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold rounded-md transition-colors cursor-pointer"
+                className="px-4 py-2.5 bg-[#492785] hover:bg-[#3b1f6b] text-white text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap"
               >
                 Save frequencies
               </button>
@@ -679,7 +677,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </form>
         </div>
 
-        {/* Right Card: Per-division risk rating scale */}
+        {/* Card 2: Per-division risk rating scale (full width for uncramped inputs & cycle matrix) */}
         <div ref={scaleEditorRef} className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
           <h2 className="text-[18px] font-bold text-slate-900 dark:text-purple-50 tracking-tight">
             Risk rating scale by audit division
@@ -787,7 +785,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   <div>
                     <label className="block text-xs font-medium text-slate-600 dark:text-purple-200/80 mb-1.5">
                       Scale minimum score
@@ -932,7 +930,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             )}
           </form>
         </div>
-      </div>
 
       {/* Saved Audit Division Risk Scales Table */}
       <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
@@ -1049,7 +1046,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </table>
         </div>
       </div>
-      </>
+      </div>
       )}
 
       {settingsTab === 'divisions' && (
@@ -1552,7 +1549,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         </div>
 
-        <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {[
             { label: 'Organization name', val: orgName, set: setOrgName },
             { label: 'Internal audit unit', val: iaUnit, set: setIaUnit },

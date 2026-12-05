@@ -458,7 +458,7 @@ export const OverviewView: React.FC<{
               setNewKpiLabel('');
               setShowAddKpiForm(false);
             }}
-            className="mt-4 p-3.5 rounded-lg border border-purple-200/80 dark:border-purple-300/20 bg-purple-50/50 dark:bg-white/[0.03] grid grid-cols-1 sm:grid-cols-4 gap-3 items-end text-xs"
+            className="mt-4 p-4 rounded-lg border border-purple-200/80 dark:border-purple-300/20 bg-purple-50/50 dark:bg-white/[0.03] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 items-end text-xs"
           >
             <div>
               <label className="block font-semibold text-slate-700 dark:text-purple-200 mb-1">
@@ -514,7 +514,7 @@ export const OverviewView: React.FC<{
           </form>
         )}
 
-        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {customKpis.map((kpi) => {
             const actual = computeKpiMetricValue(kpi.metricKey);
             const lowerIsBetter = kpi.metricKey === 'overdueIssuesCount' || kpi.metricKey === 'dueIn30DaysCount';
@@ -564,7 +564,7 @@ export const OverviewView: React.FC<{
       </div>
 
       {/* Middle Row: Inherent risk heat map & Re-audit schedule watchlist */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* Left Card: Inherent risk heat map */}
         <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-xl border border-white/75 dark:border-purple-300/15 p-6 shadow-[0_1px_3px_rgba(73,39,133,0.05)]">
           <div className="flex flex-wrap items-start justify-between gap-2">
@@ -590,7 +590,7 @@ export const OverviewView: React.FC<{
           </div>
 
           <div className="mt-5">
-            <div className="grid grid-cols-6 gap-2 items-center">
+            <div className="grid grid-cols-[52px_repeat(5,minmax(0,1fr))] gap-2 items-center">
               {heatMapCells.map((row, rIdx) => (
                 <React.Fragment key={rIdx}>
                   <div className="text-xs text-slate-500 dark:text-purple-300/75 font-mono-tabular pr-2">
@@ -1642,9 +1642,7 @@ export const AuditUniverseView: React.FC<{
               <th className="py-2.5 px-4">CYCLE</th>
               <th className="py-2.5 px-4">LAST AUDIT</th>
               <th className="py-2.5 px-4">NEXT DUE</th>
-              <th className="py-2.5 px-4">ADDED BY</th>
-              <th className="py-2.5 px-4">MODIFIED BY</th>
-              <th className="py-2.5 px-4">LAST MODIFIED</th>
+              <th className="py-2.5 px-4">RECORD TRAIL</th>
               <th className="py-2.5 pl-4 text-right">ACTIONS</th>
             </tr>
           </thead>
@@ -1665,21 +1663,22 @@ export const AuditUniverseView: React.FC<{
 
               return (
                 <tr key={rec.id} className="hover:bg-purple-50/60 dark:hover:bg-white/10 transition-colors">
-                  <td className="py-3.5 pr-4 font-mono-tabular text-xs font-semibold text-slate-800 dark:text-purple-100 whitespace-nowrap">
+                  <td className="py-4 pr-4 align-top font-mono-tabular text-xs font-semibold text-slate-800 dark:text-purple-100 whitespace-nowrap">
                     {identifier}
                   </td>
-                  <td className="py-3.5 pr-4">
-                    <div className="font-bold text-slate-900 dark:text-purple-50">{rec.name}</div>
-                    <div className="text-[10px] text-slate-500 dark:text-purple-300/75 mt-0.5 font-mono-tabular flex items-center gap-2">
-                      <span>{identifier}</span>
+                  <td className="py-4 pr-4 align-top min-w-[200px]">
+                    <div className="font-bold text-slate-900 dark:text-purple-50 flex items-center gap-2">
+                      <span>{rec.name}</span>
                       {(rec.attachments?.length || 0) > 0 && (
-                        <span className="inline-flex items-center gap-0.5 text-[#492785] dark:text-purple-300 font-semibold">
+                        <span className="inline-flex items-center gap-0.5 text-[10.5px] text-[#492785] dark:text-purple-300 font-semibold font-mono-tabular shrink-0">
                           <Paperclip className="w-3 h-3" />
                           {rec.attachments?.length}
                         </span>
                       )}
                     </div>
-                    <div className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">{rec.subtitle}</div>
+                    {rec.subtitle && (
+                      <div className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5 leading-snug">{rec.subtitle}</div>
+                    )}
                   </td>
                   <td className="py-3.5 px-4 text-slate-700 dark:text-purple-200">{rec.type}</td>
                   <td className="py-3.5 px-4 text-slate-700 dark:text-purple-200">{divisionName || 'Unassigned'}</td>
@@ -1737,17 +1736,21 @@ export const AuditUniverseView: React.FC<{
                       </button>
                     )}
                   </td>
-                  <td className="py-3.5 px-4 text-slate-700 dark:text-purple-200 text-xs break-all">
-                    {rec.addedBy || '—'}
+                  <td className="py-4 px-4 align-top text-xs text-slate-600 dark:text-purple-200/80 min-w-[165px]">
+                    <div className="font-medium text-slate-800 dark:text-purple-100 truncate max-w-[175px]" title={rec.modifiedBy || rec.addedBy || '—'}>
+                      {rec.modifiedBy || rec.addedBy || '—'}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-purple-300/65 mt-0.5 whitespace-nowrap">
+                      {formatAuditDate(rec.modifiedAt)}
+                    </div>
+                    {rec.addedBy && rec.addedBy !== rec.modifiedBy && (
+                      <div className="text-[10.5px] text-slate-400 dark:text-purple-300/55 truncate max-w-[175px] mt-0.5" title={`Added by ${rec.addedBy}`}>
+                        Added: {rec.addedBy}
+                      </div>
+                    )}
                   </td>
-                  <td className="py-3.5 px-4 text-slate-700 dark:text-purple-200 text-xs break-all">
-                    {rec.modifiedBy || '—'}
-                  </td>
-                  <td className="py-3.5 px-4 text-slate-600 dark:text-purple-200/80 text-xs whitespace-nowrap">
-                    {formatAuditDate(rec.modifiedAt)}
-                  </td>
-                  <td className="py-3.5 pl-4 text-right">
-                    <div className="flex items-center justify-end gap-1.5">
+                  <td className="py-4 pl-4 align-top text-right">
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
                       {liveDueState.openEngagement && onViewInAnnualPlan && (
                         <button
                           type="button"
@@ -1797,7 +1800,7 @@ export const AuditUniverseView: React.FC<{
 
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={14} className="py-12 text-center">
+                <td colSpan={12} className="py-12 text-center">
                   <div className="flex flex-col items-center justify-center max-w-sm mx-auto">
                     <div className="w-12 h-12 rounded-full bg-purple-100/55 dark:bg-white/[0.08] flex items-center justify-center text-slate-400 dark:text-purple-300/55 mb-3">
                       <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -3414,26 +3417,26 @@ export const TimelineView: React.FC<{
 
   return (
     <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6 space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h2 className="text-[19px] font-bold text-slate-900 dark:text-purple-50 tracking-tight">
-            {viewMode === 'calendar'
-              ? `Calendar of activities · ${fullMonths[selectedMonth]} ${selectedYear}`
-              : `Audit engagement timeline ${selectedYear}`}
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
-            {viewMode === 'calendar'
-              ? 'Click any calendar date to inspect scheduled engagements, fieldwork spans, and milestone deadlines.'
-              : 'Annual 12-month Gantt schedule of active, reporting, and planned engagements.'}
-          </p>
-        </div>
+      <div className="space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-[19px] font-bold text-slate-900 dark:text-purple-50 tracking-tight">
+              {viewMode === 'calendar'
+                ? `Calendar of activities · ${fullMonths[selectedMonth]} ${selectedYear}`
+                : `Audit engagement timeline ${selectedYear}`}
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-purple-300/75 mt-0.5">
+              {viewMode === 'calendar'
+                ? 'Click any calendar date to inspect scheduled engagements, fieldwork spans, and milestone deadlines.'
+                : 'Annual 12-month Gantt schedule of active, reporting, and planned engagements.'}
+            </p>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-md border border-slate-300/90 dark:border-purple-300/25 bg-white/70 dark:bg-[#1B1330]/70 p-0.5 text-xs">
+          <div className="inline-flex rounded-md border border-slate-300/90 dark:border-purple-300/25 bg-white/70 dark:bg-[#1B1330]/70 p-0.5 text-xs shrink-0 self-start">
             <button
               type="button"
               onClick={() => setViewMode('calendar')}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded font-semibold cursor-pointer transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded font-semibold cursor-pointer transition-colors ${
                 viewMode === 'calendar'
                   ? 'bg-[#492785] text-white'
                   : 'text-slate-700 dark:text-purple-200 hover:bg-purple-50/70 dark:hover:bg-white/10'
@@ -3445,7 +3448,7 @@ export const TimelineView: React.FC<{
             <button
               type="button"
               onClick={() => setViewMode('gantt')}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded font-semibold cursor-pointer transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded font-semibold cursor-pointer transition-colors ${
                 viewMode === 'gantt'
                   ? 'bg-[#492785] text-white'
                   : 'text-slate-700 dark:text-purple-200 hover:bg-purple-50/70 dark:hover:bg-white/10'
@@ -3455,7 +3458,9 @@ export const TimelineView: React.FC<{
               <span>Annual Gantt</span>
             </button>
           </div>
+        </div>
 
+        <div className="flex flex-wrap items-center gap-2.5 pt-1">
           <select
             aria-label="Filter timeline by audit division"
             value={selectedDivision}
@@ -3576,7 +3581,7 @@ export const TimelineView: React.FC<{
           </div>
 
           {/* Quick Month Selector Strip */}
-          <div className="grid grid-cols-6 sm:grid-cols-12 gap-1">
+          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-12 gap-2">
             {months.map((mLabel, mIdx) => {
               const count = monthlyActivityCounts[mIdx] || 0;
               const isSelectedMonth = mIdx === selectedMonth;
@@ -3588,7 +3593,7 @@ export const TimelineView: React.FC<{
                     setSelectedMonth(mIdx);
                     setSelectedDateIso(`${yearNum}-${String(mIdx + 1).padStart(2, '0')}-01`);
                   }}
-                  className={`px-2 py-1.5 rounded-md border text-[11px] font-semibold tabular-nums transition-colors cursor-pointer flex items-center justify-between gap-1 ${
+                  className={`px-2.5 py-2 rounded-md border text-[11px] font-semibold tabular-nums transition-colors cursor-pointer flex items-center justify-between gap-1 ${
                     isSelectedMonth
                       ? 'bg-[#492785] text-white border-[#492785]'
                       : 'bg-white/60 dark:bg-white/[0.04] border-slate-200/85 dark:border-purple-300/15 text-slate-700 dark:text-purple-200 hover:bg-purple-50/70 dark:hover:bg-white/10'
@@ -3612,11 +3617,11 @@ export const TimelineView: React.FC<{
           </div>
 
           {/* Calendar Grid + Day Inspector */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-            <div className="xl:col-span-8 border border-slate-200/85 dark:border-purple-300/20 rounded-lg overflow-hidden bg-white/60 dark:bg-[#160F27]/60">
+          <div className="grid grid-cols-1 2xl:grid-cols-12 gap-5 items-start">
+            <div className="2xl:col-span-8 border border-slate-200/85 dark:border-purple-300/20 rounded-lg overflow-hidden bg-white/60 dark:bg-[#160F27]/60">
               <div className="grid grid-cols-7 border-b border-slate-200/85 dark:border-purple-300/20 bg-purple-50/55 dark:bg-white/[0.04] text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-purple-300/80 text-center">
                 {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
-                  <div key={d} className="py-2">
+                  <div key={d} className="py-2.5">
                     {d}
                   </div>
                 ))}
@@ -3627,7 +3632,7 @@ export const TimelineView: React.FC<{
                     return (
                       <div
                         key={`empty-${idx}`}
-                        className="min-h-[96px] bg-slate-50/45 dark:bg-black/15 p-1.5"
+                        className="min-h-[112px] bg-slate-50/45 dark:bg-black/15 p-2"
                       />
                     );
                   }
@@ -3659,7 +3664,7 @@ export const TimelineView: React.FC<{
                       key={cell.dateIso}
                       type="button"
                       onClick={() => setSelectedDateIso(cell.dateIso)}
-                      className={`min-h-[96px] p-1.5 text-left align-top flex flex-col gap-1 transition-colors cursor-pointer ${
+                      className={`min-h-[112px] p-2 text-left align-top flex flex-col gap-1.5 transition-colors cursor-pointer ${
                         isSelected
                           ? 'bg-purple-50/85 dark:bg-purple-500/20 ring-1 ring-inset ring-[#492785]'
                           : 'hover:bg-purple-50/45 dark:hover:bg-white/[0.04]'
@@ -3708,7 +3713,7 @@ export const TimelineView: React.FC<{
             </div>
 
             {/* Selected Day Inspector */}
-            <div className="xl:col-span-4 border border-slate-200/85 dark:border-purple-300/20 rounded-lg bg-white/70 dark:bg-[#1B1330]/75 p-4 space-y-3">
+            <div className="2xl:col-span-4 border border-slate-200/85 dark:border-purple-300/20 rounded-lg bg-white/70 dark:bg-[#1B1330]/75 p-5 space-y-3">
               <div>
                 <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-purple-300/75">
                   Day schedule
@@ -3723,7 +3728,7 @@ export const TimelineView: React.FC<{
                   No engagements or milestones scheduled on {formatDateForDisplay(selectedDateIso)}.
                 </div>
               ) : (
-                <div className="space-y-2.5 max-h-[460px] overflow-y-auto pr-1">
+                <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-1 gap-3 max-h-[520px] overflow-y-auto pr-1">
                   {selectedDayDetails.milestones.map((ms) => (
                     <div
                       key={ms.id}
@@ -3793,7 +3798,8 @@ export const TimelineView: React.FC<{
           </div>
         </div>
       ) : (
-        <>
+        <div className="overflow-x-auto">
+          <div className="min-w-[820px]">
           {/* Month Columns Header */}
           <div className="mt-4 border-b border-slate-200/85 dark:border-purple-300/15 pb-2">
             <div className="grid grid-cols-12 text-[11px] font-semibold text-slate-500 dark:text-purple-300/75 uppercase tracking-wider">
@@ -3866,7 +3872,8 @@ export const TimelineView: React.FC<{
               </div>
             )}
           </div>
-        </>
+          </div>
+        </div>
       )}
     </div>
   );
@@ -4598,7 +4605,7 @@ export const IssuesView: React.FC<{
         </div>
 
         {/* Status Tabs + Search / Audit Unit / Engagement Name Filters (IM-08) */}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="mt-5 space-y-3">
           <div className="flex flex-wrap items-center gap-1.5">
             {[
               { id: 'Open', label: `Open ${openIssues.length}` },
@@ -4627,19 +4634,19 @@ export const IssuesView: React.FC<{
             })}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
             <input
               type="text"
               value={issueSearch}
               onChange={(e) => setIssueSearch(e.target.value)}
               placeholder="Search issue ref, title, owner..."
-              className="w-48 px-3 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 placeholder:text-slate-400 focus:outline-none focus:border-[#492785]"
+              className="flex-1 min-w-[220px] px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 placeholder:text-slate-400 focus:outline-none focus:border-[#492785]"
             />
             <select
               aria-label="Filter issues by audit unit"
               value={deptFilter}
               onChange={(e) => setDeptFilter(e.target.value)}
-              className="px-2.5 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+              className="px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
             >
               <option value="All">All audit units</option>
               {departmentBreakdown.map((d) => (
@@ -4650,7 +4657,7 @@ export const IssuesView: React.FC<{
               aria-label="Filter issues by engagement"
               value={engFilter}
               onChange={(e) => setEngFilter(e.target.value)}
-              className="max-w-[220px] px-2.5 py-1.5 bg-white/75 dark:bg-[#1B1330]/75 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
+              className="max-w-[260px] px-3 py-2 bg-white/75 dark:bg-[#1B1330]/75 border border-slate-300/90 dark:border-purple-300/25 rounded-md text-xs text-slate-800 dark:text-purple-100 focus:outline-none focus:border-[#492785]"
             >
               <option value="All">All engagements</option>
               {engagementFilterOptions.map((opt) => (
@@ -4857,7 +4864,7 @@ export const IssuesView: React.FC<{
                       {isClosed ? `${liveSelectedIssue.status} ✓` : liveSelectedIssue.status}
                     </span>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                     {ISSUE_CLOSURE_STEPS.map((step, idx) => {
                       const done = isClosed || (currentStepIndex >= 0 && idx < currentStepIndex);
                       const active = !isClosed && currentStepIndex === idx;
@@ -7950,7 +7957,7 @@ export const MasterDataSetupAccessView: React.FC<{
 
         {masterSubTab === 'classifications' && (
         /* Top 2-Column Grid: Entity types & Audit Division */
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           {/* Left Card: Entity types */}
           <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
             <h2 className="text-[18px] font-bold text-slate-900 dark:text-purple-50 tracking-tight">
@@ -7968,7 +7975,7 @@ export const MasterDataSetupAccessView: React.FC<{
                 return (
                   <div
                     key={et}
-                    className="py-2.5 flex items-center justify-between gap-2 text-[13px] text-slate-900 dark:text-purple-50"
+                    className="py-3 flex flex-wrap items-center justify-between gap-2.5 text-[13px] text-slate-900 dark:text-purple-50"
                   >
                     {isEditing ? (
                       <div className="flex-1 flex items-center gap-2">
@@ -8093,7 +8100,7 @@ export const MasterDataSetupAccessView: React.FC<{
                 return (
                   <div
                     key={cat}
-                    className="py-2.5 flex items-center justify-between gap-2 text-[13px] text-slate-900 dark:text-purple-50"
+                    className="py-3 flex flex-wrap items-center justify-between gap-2.5 text-[13px] text-slate-900 dark:text-purple-50"
                   >
                     {isEditing ? (
                       <div className="flex-1 flex items-center gap-2">
@@ -8204,7 +8211,7 @@ export const MasterDataSetupAccessView: React.FC<{
         )}
 
         {masterSubTab === 'lists' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
           {CONFIGURABLE_LISTS.map(({ key, label, description }) => (
             <section key={key} className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-5">
               <h2 className="text-[16px] font-bold text-slate-900 dark:text-purple-50">{label}</h2>
@@ -9350,7 +9357,7 @@ export const MasterDataSetupAccessView: React.FC<{
       )}
 
       {/* ── Top 5 KPI Cards ─────────────────────────────────────────────── */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
         <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 p-4 shadow-2xs">
           <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-purple-300/75">ACCESS MODE</div>
           <div className="text-[18px] font-bold text-[#492785] dark:text-purple-300 leading-tight mt-1">
@@ -9822,57 +9829,41 @@ export const MasterDataSetupAccessView: React.FC<{
                 const expiryState = getUserExpiryState(usr);
                 return (
                   <tr key={usr.id} className={`transition-colors ${isLocked ? 'bg-red-50/40' : 'hover:bg-purple-50/40 dark:hover:bg-white/[0.06]'}`}>
-                    <td className="py-3 pr-3 font-mono-tabular text-[11px] font-semibold text-slate-700 dark:text-purple-200 whitespace-nowrap">
+                    <td className="py-3.5 pr-3 font-mono-tabular text-[11px] font-semibold text-slate-700 dark:text-purple-200 whitespace-nowrap">
                       {normalizeLegacyIdentifier(usr.id, 'IA', index + 1)}
                     </td>
-                    <td className="py-3 pr-3">
+                    <td className="py-3.5 pr-3 min-w-[175px]">
                       <div className="font-bold text-slate-900 dark:text-purple-50">{usr.name}</div>
                       <div className="text-[11px] text-slate-500 dark:text-purple-300/75 mt-0.5">{usr.title}</div>
-                      <div className="text-[10px] text-slate-400 dark:text-purple-300/55 font-mono-tabular mt-0.5">{empNo}</div>
+                      <div className="text-[10.5px] text-slate-400 dark:text-purple-300/55 font-mono-tabular mt-0.5">{empNo}</div>
                       {(usr as any).isPrivileged && (
-                        <span className="inline-block mt-0.5 text-[9px] font-bold bg-amber-100 text-amber-800 dark:text-amber-200 border border-amber-300 px-1.5 py-0.5 rounded-full">
+                        <span className="inline-block mt-1 text-[9.5px] font-bold bg-amber-100 text-amber-800 dark:text-amber-200 border border-amber-300 px-1.5 py-0.5 rounded">
                           IA-11 Privileged
                         </span>
                       )}
                     </td>
-                    <td className="py-3 px-3 font-mono-tabular text-[11px] text-slate-700 dark:text-purple-200">{usr.email}</td>
-                    <td className="py-3 px-3">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {usr.roles.map((r) => {
-                          const norm = normalizeRole(r);
-                          return (
-                            <span key={r} className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                              norm === 'System administrator' || norm === 'Chief Audit Executive'
-                                ? 'bg-[#E4DDF8] dark:bg-purple-500/25 text-[#492785] dark:text-purple-300'
-                                : norm === 'Audit Division Head'
-                                ? 'bg-[#DCE8FB] text-[#1D4ED8]'
-                                : norm === 'Audit Supervisor' || norm === 'Independent Reviewer'
-                                ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
-                                : norm === 'Audit-in-Charge'
-                                ? 'bg-teal-50 text-teal-800 border border-teal-200'
-                                : norm === 'Assisting Auditor'
-                                ? 'bg-amber-100 text-amber-900 dark:text-amber-200 border border-amber-300'
-                                : norm === 'Audit Committee Member' || norm === 'Executive Viewer'
-                                ? 'bg-slate-100 text-slate-700 border border-slate-300'
-                                : norm.endsWith('(auditee)')
-                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                                : 'bg-purple-100/55 dark:bg-white/[0.08] text-slate-700 dark:text-purple-200'
-                            }`}>{r}</span>
-                          );
-                        })}
+                    <td className="py-3.5 px-3 font-mono-tabular text-[11px] text-slate-700 dark:text-purple-200">{usr.email}</td>
+                    <td className="py-3.5 px-3 min-w-[190px]">
+                      <div className="flex flex-col items-start gap-1.5">
                         <select
+                          aria-label={`Role for ${usr.name}`}
                           value={
                             roleDefinitions.find((role) => role.name.toLowerCase() === (usr.roles[0] || '').toLowerCase())?.name ??
                             normalizeRole(usr.roles[0])
                           }
                           onChange={(e) => handleUpdateUserRole(usr.id, e.target.value)}
-                          className="text-[10px] bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded px-1.5 py-0.5 text-slate-700 dark:text-purple-200 hover:border-[#492785] cursor-pointer focus:outline-none focus:ring-1 focus:ring-[#492785]"
-                          title="Change assigned role">
+                          className="w-full min-w-[175px] text-[11px] font-semibold bg-white/85 dark:bg-[#1B1330]/85 backdrop-blur-xl border border-slate-300/90 dark:border-purple-300/25 rounded px-2.5 py-1.5 text-slate-800 dark:text-purple-100 hover:border-[#492785] cursor-pointer focus:outline-none focus:ring-1 focus:ring-[#492785]"
+                          title="Change assigned role"
+                        >
                           {roleDefinitions.map(({ name }) => (
                             <option key={name} value={name}>{name}</option>
                           ))}
                         </select>
-                        {mfaOn && <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50/90 dark:bg-emerald-500/15 border border-emerald-200 px-1.5 py-0.5 rounded-full">MFA ✓</span>}
+                        {mfaOn && (
+                          <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50/90 dark:bg-emerald-500/15 border border-emerald-200 px-1.5 py-0.5 rounded">
+                            MFA ✓
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="py-3 px-3 text-[11px] text-slate-600 dark:text-purple-200/80">{lastLoginDisplay}</td>
@@ -9921,8 +9912,8 @@ export const MasterDataSetupAccessView: React.FC<{
                         </span>
                       )}
                     </td>
-                    <td className="py-3 pl-3 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1 flex-wrap justify-end">
+                    <td className="py-3.5 pl-3 text-right">
+                      <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
                         {isLocked && (
                           <button type="button" onClick={() => handleAdminUnlock(usr.id, usr.name)}
                             className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white border border-emerald-700 rounded text-[10px] font-bold cursor-pointer">
@@ -10436,14 +10427,14 @@ export const MasterDataSetupAccessView: React.FC<{
             Add role
           </button>
         </div>
-        <div className="mt-4 flex flex-wrap gap-2">
+        <div className="mt-4 flex flex-wrap gap-2.5">
           {roleDefinitions.map((role) => {
             const isEditingRole = editingRoleName === role.name;
             const assignedCount = accessUsers.filter((u) =>
               u.roles.some((r) => r.toLowerCase() === role.name.toLowerCase())
             ).length;
             return (
-              <span key={role.name} className="inline-flex items-center gap-2 px-3 py-1 bg-white/55 dark:bg-white/[0.04] border border-slate-200/85 dark:border-purple-300/15 rounded-md text-[11px] text-slate-700 dark:text-purple-200">
+              <span key={role.name} className="inline-flex items-center gap-2 px-3 py-1.5 bg-white/60 dark:bg-white/[0.04] border border-slate-200/85 dark:border-purple-300/15 rounded-lg text-[11.5px] text-slate-700 dark:text-purple-200">
                 {isEditingRole ? (
                   <>
                     <input
@@ -10623,13 +10614,15 @@ export const MasterDataSetupAccessView: React.FC<{
           </div>
         )}
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-[12px]">
+        <div className="overflow-x-auto rounded-lg border border-slate-200/75 dark:border-purple-300/15">
+          <table className="w-full min-w-[1550px] text-left border-collapse text-[12px]">
             <thead>
-              <tr className="border-b border-slate-200/85 dark:border-purple-300/15 text-[10px] font-semibold text-slate-500 dark:text-purple-300/75 uppercase tracking-wider">
-                <th className="py-2.5 pr-3 min-w-[220px]">CAPABILITY / LIFECYCLE STAGE</th>
+              <tr className="border-b border-slate-200/85 dark:border-purple-300/15 bg-purple-50/50 dark:bg-white/[0.03] text-[10.5px] font-semibold text-slate-500 dark:text-purple-300/75 uppercase tracking-wider">
+                <th className="sticky left-0 z-20 bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-md py-3 pl-3 pr-4 min-w-[260px] border-r border-slate-200/75 dark:border-purple-300/15">
+                  CAPABILITY / LIFECYCLE STAGE
+                </th>
                 {roleDefinitions.map((role) => (
-                  <th key={role.name} className="py-2.5 px-2 min-w-[140px]">
+                  <th key={role.name} className="py-3 px-3 min-w-[155px] leading-snug">
                     <div>{role.name}</div>
                   </th>
                 ))}
@@ -10638,7 +10631,7 @@ export const MasterDataSetupAccessView: React.FC<{
             <tbody className="divide-y divide-slate-200/70 dark:divide-purple-300/10">
               {matrixRows.map((row, rIdx) => (
                 <tr key={rIdx} className="hover:bg-purple-50/40 dark:hover:bg-white/[0.06]">
-                  <td className="py-2.5 pr-3 font-semibold text-slate-900 dark:text-purple-50 text-[11.5px]">
+                  <td className="sticky left-0 z-10 bg-white/95 dark:bg-[#1B1330]/95 backdrop-blur-md py-3 pl-3 pr-4 font-semibold text-slate-900 dark:text-purple-50 text-[12px] border-r border-slate-200/75 dark:border-purple-300/15">
                     {isEditingMatrix ? (
                       <div className="flex items-center gap-1.5">
                         <input
@@ -10667,7 +10660,7 @@ export const MasterDataSetupAccessView: React.FC<{
                     const enabled = value.trim() !== '' && value.trim() !== '—';
                     const canToggleMatrix = !accessActive || isSystemAdmin;
                     return (
-                      <td key={role.name} className="py-2.5 px-2">
+                      <td key={role.name} className="py-3 px-3">
                         <div className="flex items-center gap-1.5">
                           <input
                             type="checkbox"

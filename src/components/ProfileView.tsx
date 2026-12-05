@@ -509,7 +509,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       </div>
 
       {/* Main 2-Column Workspace: Unified Account Details + Password Change Request */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
         {/* Left: Personal Info & Unified Profile */}
         <form
           onSubmit={handleSaveProfile}
@@ -863,9 +863,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               {pendingAdminQueue.map((req) => (
                 <div
                   key={req.id}
-                  className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                  className="py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 text-xs"
                 >
-                  <div className="min-w-0 space-y-0.5">
+                  <div className="min-w-0 space-y-1">
                     <div className="font-bold text-slate-900 dark:text-purple-50">
                       {req.fullName}{' '}
                       <span className="font-normal text-slate-500 dark:text-purple-300/75">
@@ -877,7 +877,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       {req.reason ? ` · Reason: ${req.reason}` : ''}
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                     <input
                       type="text"
                       value={adminNotesById[req.id] || ''}
@@ -885,7 +885,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         setAdminNotesById((prev) => ({ ...prev, [req.id]: e.target.value }))
                       }
                       placeholder="Optional note..."
-                      className="px-2.5 py-1.5 bg-white/85 dark:bg-[#24193E]/85 border border-slate-300/90 dark:border-purple-300/25 rounded text-[11px] w-44"
+                      className="px-2.5 py-1.5 bg-white/85 dark:bg-[#24193E]/85 border border-slate-300/90 dark:border-purple-300/25 rounded text-[11px] w-full sm:w-48"
                     />
                     <button
                       type="button"
@@ -935,7 +935,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           )}
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
           {permissionMatrix.map((row) => {
             const val = resolveRolePermissionValue(row, effectiveRole);
             const granted = Boolean(val && val.trim() !== '' && val.trim() !== '—');
