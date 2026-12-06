@@ -73,6 +73,7 @@ import {
   fetchMasterData,
   fetchActiveMasterData,
   upsertEngagement,
+  PERSIST_ERROR_EVENT,
   upsertIssue,
   upsertWorkingNote,
   upsertFinding,
@@ -224,6 +225,25 @@ export default function App() {
     }
   };
   const [dataLoading, setDataLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadCounter, setReloadCounter] = useState(0);
+  const [saveAlert, setSaveAlert] = useState<{ scope: string; message: string } | null>(null);
+
+  // Tell the user whenever a change could not be saved to the server.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onPersistError = (event: Event) => {
+      const detail = (event as CustomEvent<{ scope: string; message: string }>).detail;
+      setSaveAlert(detail);
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => setSaveAlert(null), 12000);
+    };
+    window.addEventListener(PERSIST_ERROR_EVENT, onPersistError);
+    return () => {
+      window.removeEventListener(PERSIST_ERROR_EVENT, onPersistError);
+      if (timer) clearTimeout(timer);
+    };
+  }, []);
   const loadedSessionKeyRef = React.useRef<string>('');
   const roleSimulationProfiles = userProfiles.length > 0 ? userProfiles : USERS;
 
@@ -248,6 +268,7 @@ export default function App() {
     if (loadedSessionKeyRef.current === sessionKey) return;
     loadedSessionKeyRef.current = sessionKey;
     setDataLoading(true);
+    setLoadError(null);
     Promise.all([
       fetchEngagements(),
       fetchIssues(),
@@ -407,10 +428,13 @@ export default function App() {
       setFrequenciesState(freq);
     }).catch((err) => {
       console.error('Failed to load data from Supabase:', err);
+      // Allow a retry to run the load again.
+      loadedSessionKeyRef.current = '';
+      setLoadError(err instanceof Error ? err.message : 'Could not reach the server.');
     }).finally(() => {
       setDataLoading(false);
     });
-  }, [authSession]);
+  }, [authSession, reloadCounter]);
 
   const handleUpdateIssue = (issue: IssueRegisterItem) => {
     setIssues((prev) => prev.map((i) => i.id === issue.id ? issue : i));
@@ -1115,8 +1139,12 @@ export default function App() {
   };
 
   const handleDeleteUniverseEntity = (id: string) => {
+    const removed = universe.find((u) => u.id === id);
     setUniverse((prev) => prev.filter((u) => u.id !== id));
-    deleteUniverseEntity(id);
+    void deleteUniverseEntity(id).then((error) => {
+      // Put the record back so the screen matches what is actually stored.
+      if (error && removed) setUniverse((prev) => (prev.some((u) => u.id === id) ? prev : [removed, ...prev]));
+    });
   };
 
   const handleAddUserProfile = (profile: UserProfile) => {
@@ -1140,8 +1168,10 @@ export default function App() {
   const handleDeleteUserProfile = (id: string) => {
     const target = userProfiles.find((p) => p.id === id);
     setUserProfiles((prev) => prev.filter((p) => p.id !== id));
-    deleteUserProfile(id);
-    void deleteUnifiedSystemUser(id, { email: target?.email, fullName: target?.name });
+    void deleteUserProfile(id).then((error) => {
+      if (error && target) setUserProfiles((prev) => (prev.some((p) => p.id === id) ? prev : [...prev, target]));
+      else void deleteUnifiedSystemUser(id, { email: target?.email, fullName: target?.name });
+    });
   };
 
   const handleSaveSizing = (configs: SizingConfig[]) => {
@@ -2072,6 +2102,21 @@ export default function App() {
     );
   }
 
+  if (loadError) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4">
+        <div role="alert" className="max-w-md w-full px-6 py-5 rounded-2xl bg-white/85 dark:bg-[#1B1330]/85 border border-red-200 dark:border-red-400/30 shadow-sm text-sm text-gray-800 dark:text-purple-100">
+          <p className="font-semibold text-red-700 dark:text-red-300">We could not load your audit data.</p>
+          <p className="mt-2 break-words">{loadError}</p>
+          <p className="mt-2 text-xs text-gray-500 dark:text-purple-200/70">Nothing was changed. Check your connection and try again.</p>
+          <div className="mt-4 flex gap-2">
+            <button type="button" onClick={() => setReloadCounter((n) => n + 1)} className="px-4 py-2 rounded-lg bg-[#492785] text-white font-medium hover:bg-[#3a1f6b]">Try again</button>
+            <button type="button" onClick={handleLogout} className="px-4 py-2 rounded-lg border border-gray-300 dark:border-purple-300/30">Sign out</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
   const computeUniverseDueStatus = (nextDue?: string): 'Overdue' | 'Due soon' | 'On track' => {
     if (!nextDue) return 'On track';
     if (nextDue.toLowerCase().includes('overdue')) return 'Overdue';
@@ -2160,6 +2205,15 @@ export default function App() {
   // ── Authenticated app ─────────────────────────────────────────────────────
   return (
     <>
+      {saveAlert && (
+        <div role="alert" className="fixed top-4 left-1/2 -translate-x-1/2 z-[100] max-w-lg w-[calc(100%-2rem)] px-4 py-3 rounded-xl bg-red-50 dark:bg-red-950/90 border border-red-300 dark:border-red-400/40 shadow-lg text-sm text-red-800 dark:text-red-100 flex items-start gap-3">
+          <div className="flex-1 min-w-0">
+            <p className="font-semibold">Your last change may not have been saved.</p>
+            <p className="mt-0.5 break-words text-xs">{saveAlert.message}</p>
+          </div>
+          <button type="button" aria-label="Dismiss" onClick={() => setSaveAlert(null)} className="text-red-700 dark:text-red-200 font-bold leading-none">×</button>
+        </div>
+      )}
       {showBulkImport && bulkImportTargets.length > 0 && (
         <BulkImportModal
           targets={bulkImportTargets}

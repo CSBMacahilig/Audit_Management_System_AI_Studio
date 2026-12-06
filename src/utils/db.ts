@@ -12,8 +12,6 @@
 
 import { supabase } from './supabaseClient';
 
-// Log the Supabase URL on load so we can confirm the right project is connected
-console.log('[Supabase] connecting to: https://lpsxrwesflgkoosncyrc.supabase.co');
 import type {
   AuditEngagement,
   AuditFinding,
@@ -54,6 +52,7 @@ interface UserProfileExtras {
 }
 
 interface EngagementWorkflowExtras {
+  reportStatus?: AuditEngagement['reportStatus'];
   complexity?: AuditEngagement['complexity'];
   cycleOf?: AuditEngagement['cycleOf'];
   teamMembers?: AuditEngagement['teamMembers'];
@@ -117,32 +116,74 @@ interface IssueWorkflowExtras {
   requests?: IssueRegisterItem['requests'];
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Persistence helpers
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Event name the UI listens to so users are told when a save did not reach the server. */
+export const PERSIST_ERROR_EVENT = 'ams:persist-error';
+
+export function notifyPersistError(scope: string, message: string): void {
+  console.error(`${scope}:`, message);
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent(PERSIST_ERROR_EVENT, { detail: { scope, message } })
+  );
+}
+
+const masterMapQueues = new Map<string, Promise<unknown>>();
+
+/**
+ * Read-modify-write a keyed map stored in master_data.
+ * Updates for the same key run one at a time so concurrent saves cannot overwrite each other,
+ * and the current server copy is always re-read first. If the server cannot be read,
+ * the update is aborted instead of writing over existing data with an empty map.
+ */
+function updateMasterMap<T>(
+  key: string,
+  mutate: (current: Record<string, T>) => Record<string, T>
+): Promise<void> {
+  const previous = masterMapQueues.get(key) ?? Promise.resolve();
+  const run = previous
+    .catch(() => undefined)
+    .then(async () => {
+      const { data, error } = await supabase
+        .from('master_data')
+        .select('data')
+        .eq('id', key)
+        .maybeSingle();
+      if (error) throw new Error(`Could not read ${key}: ${error.message}`);
+      const current = (data?.data && typeof data.data === 'object' ? data.data : {}) as Record<string, T>;
+      const next = mutate(current);
+      if (JSON.stringify(next) === JSON.stringify(current)) return;
+      await saveMasterData(key, next);
+    })
+    .catch((err) => {
+      notifyPersistError(key, err instanceof Error ? err.message : String(err));
+    });
+  masterMapQueues.set(key, run);
+  return run;
+}
+
 async function saveCustomDivisionAssignment(
   kind: 'engagement' | 'universe',
   recordId: string,
   divisionId?: string
 ): Promise<void> {
-  const existing = await fetchMasterData<Record<string, string>>(CUSTOM_DIVISION_MAP_KEY, {});
-  const key = `${kind}:${recordId}`;
-  const next = { ...existing };
-  if (divisionId) {
-    if (next[key] === divisionId) return;
-    next[key] = divisionId;
-  } else {
-    if (!(key in next)) return;
-    delete next[key];
-  }
-  await saveMasterData(CUSTOM_DIVISION_MAP_KEY, next);
+  await updateMasterMap<string>(CUSTOM_DIVISION_MAP_KEY, (existing) => {
+    const key = `${kind}:${recordId}`;
+    const next = { ...existing };
+    if (divisionId) next[key] = divisionId;
+    else delete next[key];
+    return next;
+  });
 }
 
 async function saveEngagementWorkflowExtras(eng: AuditEngagement): Promise<void> {
-  const existing = await fetchMasterData<Record<string, EngagementWorkflowExtras>>(
-    ENGAGEMENT_WORKFLOW_EXTRAS_KEY,
-    {}
-  );
-  const next: Record<string, EngagementWorkflowExtras> = {
+  await updateMasterMap<EngagementWorkflowExtras>(ENGAGEMENT_WORKFLOW_EXTRAS_KEY, (existing) => ({
     ...existing,
     [eng.id]: {
+      reportStatus: eng.reportStatus,
       ...(eng.complexity ? { complexity: eng.complexity } : {}),
       ...(eng.cycleOf ? { cycleOf: eng.cycleOf } : {}),
       ...(eng.teamMembers ? { teamMembers: eng.teamMembers } : {}),
@@ -156,16 +197,11 @@ async function saveEngagementWorkflowExtras(eng: AuditEngagement): Promise<void>
       ...(eng.baselineSnapshot ? { baselineSnapshot: eng.baselineSnapshot } : {}),
       ...(eng.reportWorkflow ? { reportWorkflow: eng.reportWorkflow } : {}),
     },
-  };
-  await saveMasterData(ENGAGEMENT_WORKFLOW_EXTRAS_KEY, next);
+  }));
 }
 
 async function saveWorkingNoteWorkflowExtras(note: WorkingNote): Promise<void> {
-  const existing = await fetchMasterData<Record<string, WorkingNoteWorkflowExtras>>(
-    WORKING_NOTE_WORKFLOW_EXTRAS_KEY,
-    {}
-  );
-  const next: Record<string, WorkingNoteWorkflowExtras> = {
+  await updateMasterMap<WorkingNoteWorkflowExtras>(WORKING_NOTE_WORKFLOW_EXTRAS_KEY, (existing) => ({
     ...existing,
     [note.id]: {
       status: note.status,
@@ -182,16 +218,11 @@ async function saveWorkingNoteWorkflowExtras(note: WorkingNote): Promise<void> {
       ...(note.comments ? { comments: note.comments } : {}),
       ...(note.attachments ? { attachments: note.attachments } : {}),
     },
-  };
-  await saveMasterData(WORKING_NOTE_WORKFLOW_EXTRAS_KEY, next);
+  }));
 }
 
 async function saveFindingWorkflowExtras(finding: AuditFinding): Promise<void> {
-  const existing = await fetchMasterData<Record<string, FindingWorkflowExtras>>(
-    FINDING_WORKFLOW_EXTRAS_KEY,
-    {}
-  );
-  const next: Record<string, FindingWorkflowExtras> = {
+  await updateMasterMap<FindingWorkflowExtras>(FINDING_WORKFLOW_EXTRAS_KEY, (existing) => ({
     ...existing,
     [finding.id]: {
       ...(finding.isRecurring !== undefined ? { isRecurring: finding.isRecurring } : {}),
@@ -199,32 +230,22 @@ async function saveFindingWorkflowExtras(finding: AuditFinding): Promise<void> {
       ...(finding.actionPlan !== undefined ? { actionPlan: finding.actionPlan } : {}),
       ...(finding.actionPlans ? { actionPlans: finding.actionPlans } : {}),
     },
-  };
-  await saveMasterData(FINDING_WORKFLOW_EXTRAS_KEY, next);
+  }));
 }
 
 async function saveUniverseWorkflowExtras(entity: UniverseEntity): Promise<void> {
-  const existing = await fetchMasterData<Record<string, UniverseWorkflowExtras>>(
-    UNIVERSE_WORKFLOW_EXTRAS_KEY,
-    {}
-  );
-  const next: Record<string, UniverseWorkflowExtras> = {
+  await updateMasterMap<UniverseWorkflowExtras>(UNIVERSE_WORKFLOW_EXTRAS_KEY, (existing) => ({
     ...existing,
     [entity.id]: {
       ...(entity.riskCriteria ? { riskCriteria: entity.riskCriteria } : {}),
       ...(entity.overridingFactor !== undefined ? { overridingFactor: entity.overridingFactor } : {}),
       ...(entity.attachments ? { attachments: entity.attachments } : {}),
     },
-  };
-  await saveMasterData(UNIVERSE_WORKFLOW_EXTRAS_KEY, next);
+  }));
 }
 
 async function saveIssueWorkflowExtras(issue: IssueRegisterItem): Promise<void> {
-  const existing = await fetchMasterData<Record<string, IssueWorkflowExtras>>(
-    ISSUE_WORKFLOW_EXTRAS_KEY,
-    {}
-  );
-  const next: Record<string, IssueWorkflowExtras> = {
+  await updateMasterMap<IssueWorkflowExtras>(ISSUE_WORKFLOW_EXTRAS_KEY, (existing) => ({
     ...existing,
     [issue.id]: {
       status: issue.status,
@@ -245,8 +266,7 @@ async function saveIssueWorkflowExtras(issue: IssueRegisterItem): Promise<void> 
       ...(issue.pendingRequest ? { pendingRequest: issue.pendingRequest } : {}),
       ...(issue.requests ? { requests: issue.requests } : {}),
     },
-  };
-  await saveMasterData(ISSUE_WORKFLOW_EXTRAS_KEY, next);
+  }));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -498,7 +518,9 @@ export async function fetchEngagements(): Promise<AuditEngagement[]> {
       fetchMasterData<Record<string, FindingWorkflowExtras>>(FINDING_WORKFLOW_EXTRAS_KEY, {}),
     ]);
 
-  if (engRes.error) { console.error('fetchEngagements:', engRes.error.message); return []; }
+  if (engRes.error) throw new Error(`Could not load engagements: ${engRes.error.message}`);
+  const childError = wnRes.error ?? fndRes.error ?? taRes.error ?? fileRes.error ?? logRes.error;
+  if (childError) throw new Error(`Could not load engagement details: ${childError.message}`);
 
   const seenRefs = new Set<string>();
   return (engRes.data ?? []).map((row) => {
@@ -542,6 +564,12 @@ export async function fetchEngagements(): Promise<AuditEngagement[]> {
   });
 }
 
+function toDbReportStatus(status: AuditEngagement['reportStatus']): string {
+  if (status === 'Returned by lead') return 'Draft';
+  if (status === 'Returned by CAE') return 'Approved by Lead';
+  return status;
+}
+
 export async function upsertEngagement(eng: AuditEngagement): Promise<string | null> {
   const actor = getCurrentAccountEmail();
   const modifiedAt = new Date().toISOString();
@@ -577,7 +605,8 @@ export async function upsertEngagement(eng: AuditEngagement): Promise<string | n
     fieldwork_pct: eng.fieldworkPct,
     fieldwork_day_current: eng.fieldworkDayCurrent,
     fieldwork_day_total: eng.fieldworkDayTotal,
-    report_status: eng.reportStatus,
+    // The DB check constraint only knows the original four states; the full status lives in workflow extras.
+    report_status: toDbReportStatus(eng.reportStatus),
     report_rating: eng.reportRating ?? null,
     report_ref: eng.reportRef,
     executive_summary: eng.executiveSummary,
@@ -644,7 +673,7 @@ export async function upsertEngagement(eng: AuditEngagement): Promise<string | n
   }
 
   if (error) {
-    console.error('upsertEngagement:', error.message);
+    notifyPersistError('upsertEngagement', error.message);
     return error.message;
   }
   await saveEngagementWorkflowExtras(eng);
@@ -679,7 +708,7 @@ export async function upsertWorkingNote(engagementId: string, note: WorkingNote)
   });
   await saveWorkingNoteWorkflowExtras(note);
   if (error) {
-    console.error('upsertWorkingNote:', error.message);
+    notifyPersistError('upsertWorkingNote', error.message);
     return error.message;
   }
   return null;
@@ -710,7 +739,7 @@ export async function upsertFinding(engagementId: string, finding: AuditFinding)
   });
   await saveFindingWorkflowExtras(finding);
   if (error) {
-    console.error('upsertFinding:', error.message);
+    notifyPersistError('upsertFinding', error.message);
     return error.message;
   }
   return null;
@@ -732,7 +761,7 @@ export async function upsertTimelineActivity(engagementId: string, activity: Tim
     modified_by: actor,
     modified_at: modifiedAt,
   });
-  if (error) console.error('upsertTimelineActivity:', error.message);
+  if (error) notifyPersistError('upsertTimelineActivity', error.message);
 }
 
 export async function insertFile(engagementId: string, file: AuditFile): Promise<void> {
@@ -750,7 +779,7 @@ export async function insertFile(engagementId: string, file: AuditFile): Promise
     modified_by: actor,
     modified_at: modifiedAt,
   });
-  if (error) console.error('insertFile:', error.message);
+  if (error) notifyPersistError('insertFile', error.message);
 }
 
 export async function insertActivityLog(engagementId: string, log: ActivityLogItem): Promise<void> {
@@ -767,7 +796,7 @@ export async function insertActivityLog(engagementId: string, log: ActivityLogIt
     modified_by: actor,
     modified_at: modifiedAt,
   });
-  if (error) console.error('insertActivityLog:', error.message);
+  if (error) notifyPersistError('insertActivityLog', error.message);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -779,7 +808,7 @@ export async function fetchIssues(): Promise<IssueRegisterItem[]> {
     supabase.from('issues_register').select('*').order('ref'),
     fetchMasterData<Record<string, IssueWorkflowExtras>>(ISSUE_WORKFLOW_EXTRAS_KEY, {}),
   ]);
-  if (error) { console.error('fetchIssues:', error.message); return []; }
+  if (error) throw new Error(`Could not load issues: ${error.message}`);
   return (data ?? []).map((row) => {
     const base = rowToIssue(row);
     const extras = issueExtrasMap[base.id];
@@ -834,7 +863,7 @@ export async function upsertIssue(issue: IssueRegisterItem): Promise<string | nu
   });
   await saveIssueWorkflowExtras(issue);
   if (error) {
-    console.error('upsertIssue:', error.message);
+    notifyPersistError('upsertIssue', error.message);
     return error.message;
   }
   return null;
@@ -850,7 +879,7 @@ export async function fetchUniverse(): Promise<UniverseEntity[]> {
     fetchMasterData<Record<string, string>>(CUSTOM_DIVISION_MAP_KEY, {}),
     fetchMasterData<Record<string, UniverseWorkflowExtras>>(UNIVERSE_WORKFLOW_EXTRAS_KEY, {}),
   ]);
-  if (error) { console.error('fetchUniverse:', error.message); return []; }
+  if (error) throw new Error(`Could not load audit universe: ${error.message}`);
   const seenCodes = new Set<string>();
   let nextSeq = 1;
   return (data ?? []).map((row, index) => {
@@ -899,7 +928,7 @@ export async function upsertUniverseEntity(entity: UniverseEntity): Promise<stri
       .from('universe_entities')
       .upsert({ ...payload, audit_division_id: null });
     if (retryErr) {
-      console.error('upsertUniverseEntity:', retryErr.message);
+      notifyPersistError('upsertUniverseEntity', retryErr.message);
       return retryErr.message;
     }
     await saveCustomDivisionAssignment('universe', entity.id, entity.auditDivisionId);
@@ -907,7 +936,7 @@ export async function upsertUniverseEntity(entity: UniverseEntity): Promise<stri
     return null;
   }
   if (error) {
-    console.error('upsertUniverseEntity:', error.message);
+    notifyPersistError('upsertUniverseEntity', error.message);
     return error.message;
   }
   await saveCustomDivisionAssignment('universe', entity.id, undefined);
@@ -915,9 +944,18 @@ export async function upsertUniverseEntity(entity: UniverseEntity): Promise<stri
   return null;
 }
 
-export async function deleteUniverseEntity(id: string): Promise<void> {
+export async function deleteUniverseEntity(id: string): Promise<string | null> {
   const { error } = await supabase.from('universe_entities').delete().eq('id', id);
-  if (error) console.error('deleteUniverseEntity:', error.message);
+  if (error) {
+    notifyPersistError('deleteUniverseEntity', error.message);
+    return error.message;
+  }
+  await updateMasterMap<UniverseWorkflowExtras>(UNIVERSE_WORKFLOW_EXTRAS_KEY, (existing) => {
+    const next = { ...existing };
+    delete next[id];
+    return next;
+  });
+  return null;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -943,7 +981,7 @@ export async function upsertSizingConfig(cfg: SizingConfig): Promise<void> {
     typical_use: cfg.typicalUse,
     updated_at: new Date().toISOString(),
   });
-  if (error) console.error('upsertSizingConfig:', error.message);
+  if (error) notifyPersistError('upsertSizingConfig', error.message);
 }
 
 export async function saveSizingConfigs(configs: SizingConfig[]): Promise<void> {
@@ -961,7 +999,7 @@ export async function fetchUserProfiles(): Promise<UserProfile[]> {
     supabase.from('user_profiles').select('*').order('employee_number'),
     fetchMasterData<Record<string, UserProfileExtras>>(USER_PROFILE_EXTRAS_KEY, {}),
   ]);
-  if (error) { console.error('fetchUserProfiles:', error.message); return []; }
+  if (error) throw new Error(`Could not load user profiles: ${error.message}`);
   const safeExtras = extrasMap && typeof extrasMap === 'object' && !Array.isArray(extrasMap) ? extrasMap : {};
   return (data ?? []).map((row) => {
     const profile = rowToUserProfile(row);
@@ -1008,41 +1046,40 @@ export async function upsertUserProfile(u: UserProfile): Promise<string | null> 
     updated_at: new Date().toISOString(),
   });
   if (error) {
-    console.error('upsertUserProfile:', error.message);
+    notifyPersistError('upsertUserProfile', error.message);
     return error.message;
   }
-  const existingExtras = await fetchMasterData<Record<string, UserProfileExtras>>(USER_PROFILE_EXTRAS_KEY, {});
-  const safeExtras = existingExtras && typeof existingExtras === 'object' && !Array.isArray(existingExtras) ? { ...existingExtras } : {};
-  const prevEntry = safeExtras[u.id] || {};
-  const nextEntry: UserProfileExtras = {
-    email: u.email ?? prevEntry.email,
-    avatarUrl: u.avatarUrl !== undefined ? (u.avatarUrl || undefined) : prevEntry.avatarUrl,
-    scope: u.scope !== undefined ? (u.scope || undefined) : prevEntry.scope,
-    phone: u.phone !== undefined ? (u.phone || undefined) : prevEntry.phone,
-    bio: u.bio !== undefined ? (u.bio || undefined) : prevEntry.bio,
-  };
-  if (nextEntry.email || nextEntry.avatarUrl || nextEntry.scope || nextEntry.phone || nextEntry.bio) {
-    safeExtras[u.id] = nextEntry;
-    await saveMasterData(USER_PROFILE_EXTRAS_KEY, safeExtras);
-  } else if (u.id in safeExtras) {
-    delete safeExtras[u.id];
-    await saveMasterData(USER_PROFILE_EXTRAS_KEY, safeExtras);
-  }
+  await updateMasterMap<UserProfileExtras>(USER_PROFILE_EXTRAS_KEY, (existingExtras) => {
+    const safeExtras = Array.isArray(existingExtras) ? {} : { ...existingExtras };
+    const prevEntry = safeExtras[u.id] || {};
+    const nextEntry: UserProfileExtras = {
+      email: u.email ?? prevEntry.email,
+      avatarUrl: u.avatarUrl !== undefined ? (u.avatarUrl || undefined) : prevEntry.avatarUrl,
+      scope: u.scope !== undefined ? (u.scope || undefined) : prevEntry.scope,
+      phone: u.phone !== undefined ? (u.phone || undefined) : prevEntry.phone,
+      bio: u.bio !== undefined ? (u.bio || undefined) : prevEntry.bio,
+    };
+    if (nextEntry.email || nextEntry.avatarUrl || nextEntry.scope || nextEntry.phone || nextEntry.bio) {
+      safeExtras[u.id] = nextEntry;
+    } else {
+      delete safeExtras[u.id];
+    }
+    return safeExtras;
+  });
   return null;
 }
 
 export async function deleteUserProfile(id: string): Promise<string | null> {
   const { error } = await supabase.from('user_profiles').delete().eq('id', id);
   if (error) {
-    console.error('deleteUserProfile:', error.message);
+    notifyPersistError('deleteUserProfile', error.message);
     return error.message;
   }
-  const existingExtras = await fetchMasterData<Record<string, UserProfileExtras>>(USER_PROFILE_EXTRAS_KEY, {});
-  if (existingExtras && typeof existingExtras === 'object' && id in existingExtras) {
+  await updateMasterMap<UserProfileExtras>(USER_PROFILE_EXTRAS_KEY, (existingExtras) => {
     const nextExtras = { ...existingExtras };
     delete nextExtras[id];
-    await saveMasterData(USER_PROFILE_EXTRAS_KEY, nextExtras);
-  }
+    return nextExtras;
+  });
   return null;
 }
 
@@ -1069,7 +1106,7 @@ export async function saveFrequencies(freq: AuditFrequencies): Promise<void> {
     modified_at: modifiedAt,
     updated_at: new Date().toISOString(),
   });
-  if (error) console.error('saveFrequencies:', error.message);
+  if (error) notifyPersistError('saveFrequencies', error.message);
 }
 
 export async function fetchAuditDivisionRiskScales(): Promise<AuditDivisionRiskScale[]> {
@@ -1234,10 +1271,10 @@ export async function saveMasterData<T>(key: string, value: T): Promise<void> {
       updated_at: new Date().toISOString(),
     });
     if (error) {
-      console.warn(`saveMasterData(${key}):`, error.message);
+      notifyPersistError(`saveMasterData(${key})`, `${error.message}. Changes are kept on this device only.`);
     }
   } catch (err) {
-    console.warn(`saveMasterData(${key}) failed:`, err);
+    notifyPersistError(`saveMasterData(${key})`, `${err instanceof Error ? err.message : String(err)}. Changes are kept on this device only.`);
   }
 }
 
