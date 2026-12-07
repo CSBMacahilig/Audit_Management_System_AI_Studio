@@ -16,6 +16,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { ModalPortal } from './ModalPortal';
+import { EngagementCockpit } from './EngagementCockpit';
 import { AuditTrailSection, FormSectionDef, SectionedModalForm } from './SectionedModalForm';
 import {
   createActivityLogId,
@@ -145,6 +146,9 @@ interface AnnualPlanViewProps {
   onAddEngagement: (newEng: AuditEngagement) => void;
   onUpdateEngagement: (engagement: AuditEngagement) => void;
   onUpdateEngagementStatus: (engagementId: string, status: string) => void;
+  onDeleteEngagement?: (engagementId: string) => void;
+  onOpenFieldwork?: (engagement: AuditEngagement) => void;
+  currentUserName?: string;
   onAutoAssignLeads?: () => void;
   onDraftFromUniverse?: () => void;
   onDraftSelectedFromUniverse?: (candidates: UniversePlanCandidate[], targetYear: number) => void;
@@ -169,6 +173,9 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
   onAddEngagement,
   onUpdateEngagement,
   onUpdateEngagementStatus,
+  onDeleteEngagement,
+  onOpenFieldwork,
+  currentUserName,
   onDraftSelectedFromUniverse,
   onBulkReplaceEngagements,
   preselectedEntityId,
@@ -181,6 +188,7 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
   canApprovePlan = true,
 }) => {
   const [selectedYear, setSelectedYear] = useState<string>('2026');
+  const [cockpitEngagementId, setCockpitEngagementId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   useEffect(() => {
@@ -1010,6 +1018,31 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
     .filter((e) => e.status !== 'Cancelled' && e.status !== 'Deferred')
     .reduce((sum, e) => sum + (e.budgetedHours || 0), 0);
 
+  const cockpitEngagement = cockpitEngagementId
+    ? (allEngagements ?? engagements).find((e) => e.id === cockpitEngagementId)
+    : undefined;
+  if (cockpitEngagement) {
+    return (
+      <EngagementCockpit
+        key={cockpitEngagement.id}
+        engagement={cockpitEngagement}
+        allEngagements={allEngagements ?? engagements}
+        universe={universe}
+        auditors={activeAuditors}
+        auditees={activeAuditees}
+        auditTypes={auditTypes}
+        statuses={auditStatuses}
+        sizingConfigs={sizingConfigs}
+        riskScales={auditDivisionRiskScales}
+        actor={currentUserName || getCurrentAccountEmail() || 'Internal Audit'}
+        canEdit={canEditPlan}
+        onUpdate={onUpdateEngagement}
+        onDelete={(id) => onDeleteEngagement?.(id)}
+        onBack={() => setCockpitEngagementId(null)}
+        onOpenFieldwork={(eng) => (onOpenFieldwork ?? onSelectEngagement)(eng)}
+      />
+    );
+  }
   return (
     <div className="bg-white/75 dark:bg-[#1B1330]/75 backdrop-blur-xl rounded-lg border border-white/75 dark:border-purple-300/15 shadow-2xs p-6">
       {/* Clean Top Header */}
@@ -1677,7 +1710,7 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
               return (
                 <tr
                   key={eng.id || eng.ref}
-                  onClick={() => onSelectEngagement(eng)}
+                  onClick={() => setCockpitEngagementId(eng.id)}
                   className="hover:bg-purple-50/40 dark:hover:bg-white/[0.04] transition-colors cursor-pointer group"
                 >
                   <td className="py-3.5 pr-4 align-top">
@@ -1826,7 +1859,7 @@ export const AnnualPlanView: React.FC<AnnualPlanViewProps> = ({
                       type="button"
                       onClick={(event) => {
                         event.stopPropagation();
-                        onSelectEngagement(eng);
+                        setCockpitEngagementId(eng.id);
                       }}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-white/85 dark:bg-white/10 hover:bg-[#492785] hover:text-white dark:hover:bg-purple-500 border border-slate-300/85 dark:border-purple-300/20 text-[11px] font-semibold text-[#492785] dark:text-purple-200 transition-colors cursor-pointer whitespace-nowrap"
                     >

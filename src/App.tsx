@@ -73,6 +73,7 @@ import {
   fetchMasterData,
   fetchActiveMasterData,
   upsertEngagement,
+  deleteEngagement,
   PERSIST_ERROR_EVENT,
   upsertIssue,
   upsertWorkingNote,
@@ -812,8 +813,25 @@ export default function App() {
 
   const handleUpdateEngagement = (engagement: AuditEngagement) => {
     const hydrated = hydrateEngagementWorkflow(engagement);
+    // Save activity-log entries that were added by this update (they live in their own table).
+    const previous = engagements.find((item) => item.id === hydrated.id);
+    const knownLogIds = new Set((previous?.activityLog ?? []).map((entry) => entry.id));
+    hydrated.activityLog
+      .filter((entry) => entry.id && !knownLogIds.has(entry.id))
+      .forEach((entry) => void insertActivityLog(hydrated.id, entry));
     setEngagements((prev) => prev.map((item) => item.id === hydrated.id ? hydrated : item));
     upsertEngagement(hydrated);
+  };
+
+  const handleDeleteEngagement = (engagementId: string) => {
+    const removed = engagements.find((item) => item.id === engagementId);
+    if (!removed) return;
+    setEngagements((prev) => prev.filter((item) => item.id !== engagementId));
+    if (selectedEngagementId === engagementId) setSelectedEngagementId(null);
+    void deleteEngagement(engagementId).then((error) => {
+      // Restore the record if the server refused, so the screen matches what is stored.
+      if (error) setEngagements((prev) => (prev.some((item) => item.id === engagementId) ? prev : [removed, ...prev]));
+    });
   };
 
   const handleBulkReplaceEngagements = (updatedList: AuditEngagement[]) => {
@@ -2464,6 +2482,9 @@ export default function App() {
                     });
                   }}
                   onUpdateEngagement={handleUpdateEngagement}
+                  onDeleteEngagement={handleDeleteEngagement}
+                  currentUserName={currentUser?.name ?? authSession?.fullName ?? 'Internal Audit'}
+                  onOpenFieldwork={handleSelectEngagement}
                   onUpdateEngagementStatus={handleUpdateEngagementStatus}
                   onAutoAssignLeads={handleAutoAssignLeads}
                   onDraftFromUniverse={handleDraftFromUniverse}

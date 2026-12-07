@@ -518,6 +518,12 @@ export interface PreFieldworkDoc {
   drlDue?: string;
   drlItems?: string[];
   notes?: string;
+  /** Cockpit document fields */
+  notedBy?: string;
+  issueDate?: string;
+  subject?: string;
+  /** Custom wording; when empty the default template is used. */
+  bodyText?: string;
 }
 
 export interface DocumentRequestMessage {

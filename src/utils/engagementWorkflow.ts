@@ -46,7 +46,7 @@ export const MILESTONE_DEFS: MilestoneDef[] = [
 export const DOC_TYPE_DEFS: { key: PreFieldworkDocKey; label: string; purpose: string }[] = [
   { key: 'NL', label: 'Notification letter', purpose: 'Formal notice of engagement scope, timing, and team' },
   { key: 'TA', label: 'Team assignment memo', purpose: 'Internal assignment memo authorizing engagement team & hours' },
-  { key: 'TL', label: 'Transmittal letter', purpose: 'Cover letter accompanying draft or final audit report' },
+  { key: 'TL', label: 'Audit timeline & work schedule', purpose: 'Timeline and work schedule shared with the auditee and audit team' },
   { key: 'DRL', label: 'Document request list (PBC)', purpose: 'Initial list of records and files requested from the auditee' },
 ];
 
@@ -193,7 +193,7 @@ export function buildDefaultPreFieldworkDocs(eng: AuditEngagement): Record<PreFi
     },
     TL: {
       key: 'TL',
-      label: 'Transmittal letter',
+      label: 'Audit timeline & work schedule',
       status: isClosed ? 'Sent' : 'Draft',
       signer: isClosed ? eng.headReviewer || 'M. Santos' : '',
       sentAt: isClosed ? eng.endDate : undefined,
@@ -279,9 +279,8 @@ export function hydrateEngagementWorkflow(eng: AuditEngagement): AuditEngagement
       ? eng.preFieldworkDocs
       : buildDefaultPreFieldworkDocs(eng);
   const teamMembers =
-    eng.teamMembers && eng.teamMembers.length > 0
-      ? eng.teamMembers
-      : buildDefaultTeamMembers(eng);
+    // An empty array is a deliberate choice (everyone removed); only build defaults when never set.
+    eng.teamMembers ?? buildDefaultTeamMembers(eng);
   const documentRequests =
     eng.documentRequests !== undefined
       ? eng.documentRequests
@@ -338,19 +337,19 @@ export function computeReadinessChecks(eng: AuditEngagement): {
   const docs = eng.preFieldworkDocs;
   const milestones = eng.workflowMilestones ?? [];
 
-  const hasTwoMembers =
-    team.length >= 2 ||
-    new Set(
+  const namedTeam = team.filter((m) => m.name?.trim());
+  const hasTwoMembers = eng.teamMembers
+    ? new Set(namedTeam.map((m) => m.name.trim().toLowerCase())).size >= 2
+    : new Set(
       [eng.lead, eng.headReviewer, eng.independentReviewer]
         .filter((n) => Boolean(n && n !== 'Unassigned' && n !== 'Not needed'))
         .map((n) => n.trim().toLowerCase())
     ).size >= 2;
 
-  const hasAic =
-    team.some((m) => m.role === 'Audit-in-charge') ||
-    Boolean(eng.lead && eng.lead !== 'Unassigned');
-
-  const allIndepSigned = team.length > 0 ? team.every((m) => m.indep) : false;
+  const hasAic = eng.teamMembers
+    ? namedTeam.some((m) => m.role === 'Audit-in-charge')
+    : Boolean(eng.lead && eng.lead !== 'Unassigned');
+  const allIndepSigned = namedTeam.length > 0 ? namedTeam.every((m) => m.indep) : false;
   const allMilestonesDated =
     milestones.length >= 9
       ? milestones.every((m) => Boolean(m.startDate?.trim() && m.endDate?.trim()))

@@ -680,6 +680,43 @@ export async function upsertEngagement(eng: AuditEngagement): Promise<string | n
   return null;
 }
 
+/**
+ * Permanently remove an engagement. Child rows (notes, findings, timeline, files, logs)
+ * are removed by the database cascade; the workflow extras kept in master_data are cleaned up here.
+ */
+export async function deleteEngagement(id: string): Promise<string | null> {
+  const { data: noteRows } = await supabase.from('working_notes').select('id').eq('engagement_id', id);
+  const { data: findingRows } = await supabase.from('findings').select('id').eq('engagement_id', id);
+  const { error } = await supabase.from('engagements').delete().eq('id', id);
+  if (error) {
+    notifyPersistError('deleteEngagement', error.message);
+    return error.message;
+  }
+  const noteIds = (noteRows ?? []).map((r) => r.id as string);
+  const findingIds = (findingRows ?? []).map((r) => r.id as string);
+  await updateMasterMap<EngagementWorkflowExtras>(ENGAGEMENT_WORKFLOW_EXTRAS_KEY, (existing) => {
+    const next = { ...existing };
+    delete next[id];
+    return next;
+  });
+  if (noteIds.length > 0) {
+    await updateMasterMap<WorkingNoteWorkflowExtras>(WORKING_NOTE_WORKFLOW_EXTRAS_KEY, (existing) => {
+      const next = { ...existing };
+      noteIds.forEach((noteId) => delete next[noteId]);
+      return next;
+    });
+  }
+  if (findingIds.length > 0) {
+    await updateMasterMap<FindingWorkflowExtras>(FINDING_WORKFLOW_EXTRAS_KEY, (existing) => {
+      const next = { ...existing };
+      findingIds.forEach((findingId) => delete next[findingId]);
+      return next;
+    });
+  }
+  await saveCustomDivisionAssignment('engagement', id, undefined);
+  return null;
+}
+
 export async function upsertWorkingNote(engagementId: string, note: WorkingNote): Promise<string | null> {
   const actor = getCurrentAccountEmail();
   const modifiedAt = new Date().toISOString();
